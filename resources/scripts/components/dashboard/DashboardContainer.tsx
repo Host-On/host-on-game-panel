@@ -13,6 +13,7 @@ import useSWR from 'swr';
 import { PaginatedResult } from '@/api/http';
 import Pagination from '@/components/elements/Pagination';
 import { useLocation } from 'react-router-dom';
+import ProvisioningNotice from '@/components/dashboard/hoston/ProvisioningNotice';
 
 export default () => {
     const { search } = useLocation();
@@ -54,6 +55,8 @@ export default () => {
 
     return (
         <PageContentBlock title={'Dashboard'} showFlashKey={'dashboard'}>
+            {/* Provisioning in progress / failed game services notice. */}
+            <ProvisioningNotice />
             {rootAdmin && (
                 <div css={tw`mb-2 flex justify-end items-center`}>
                     <p css={tw`uppercase text-xs text-neutral-400 mr-2`}>

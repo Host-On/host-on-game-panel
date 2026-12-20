@@ -149,6 +149,13 @@ class ProxmoxInfrastructureProvider implements InfrastructureProviderInterface
 
             $task = (string) ($response['data'] ?? '');
 
+            // Wait for the clone task to finish BEFORE applying the hardware
+            // configuration: config/resize calls against a VM that is still
+            // cloning fail (or silently operate on stale state).
+            if ($task !== '') {
+                $this->waitForTask($task, $node, 600);
+            }
+
             // Apply the desired hardware configuration and Cloud-Init settings.
             $this->configure((string) $vmid, $node, $spec, $snippet);
         } catch (\Throwable $exception) {
@@ -211,12 +218,17 @@ class ProxmoxInfrastructureProvider implements InfrastructureProviderInterface
 
     /**
      * Find the first disk device (e.g. scsi0/virtio0/sata0/ide0) of a VM.
+     *
+     * @param array|null $config pre-fetched VM config data (avoids a second
+     *                           API call when the caller already read it)
      */
-    protected function findRootDisk(string $vmid, string $node): ?string
+    protected function findRootDisk(string $vmid, string $node, ?array $config = null): ?string
     {
-        $data = $this->client->get(sprintf('nodes/%s/qemu/%s/config', $node, $vmid));
+        if ($config === null) {
+            $config = $this->client->get(sprintf('nodes/%s/qemu/%s/config', $node, $vmid))['data'] ?? [];
+        }
 
-        foreach (array_keys($data['data'] ?? []) as $key) {
+        foreach (array_keys($config) as $key) {
             if (preg_match('/^(scsi|virtio|sata|ide)\d+$/', (string) $key) === 1) {
                 return (string) $key;
             }
@@ -225,16 +237,68 @@ class ProxmoxInfrastructureProvider implements InfrastructureProviderInterface
         return null;
     }
 
+    /**
+     * Poll a Proxmox task for up to $timeout seconds. Unlike {@see waitForTask}
+     * this does NOT fail on timeout — it is used for tasks whose completion is
+     * checked opportunistically (e.g. VM start) while a task ending with a
+     * non-OK exit status still throws.
+     *
+     * @throws InfrastructureException
+     */
+    protected function pollTask(string $task, string $node, int $timeout): void
+    {
+        $start = time();
+
+        while (time() - $start < $timeout) {
+            $data = $this->client->get(sprintf('nodes/%s/tasks/%s/status', $node, urlencode($task)));
+
+            $status = (string) ($data['data']['status'] ?? 'running');
+
+            if ($status === 'stopped') {
+                $exit = (string) ($data['data']['exitstatus'] ?? 'unknown');
+
+                if ($exit !== 'OK') {
+                    throw new InfrastructureException(sprintf('Proxmox task %s finished with status "%s".', $task, $exit));
+                }
+
+                return;
+            }
+
+            if (in_array($status, ['error', 'aborted'], true)) {
+                throw new InfrastructureException(sprintf('Proxmox task %s ended with status "%s".', $task, $status));
+            }
+
+            sleep(2);
+        }
+    }
+
     public function deleteInstance(string $vmid, ?string $node = null): void
     {
         $node = $node ?? $this->locateNode($vmid);
-        $this->client->delete(sprintf('nodes/%s/qemu/%s', $node, $vmid), ['purge' => 1]);
+        $response = $this->client->delete(sprintf('nodes/%s/qemu/%s', $node, $vmid), ['purge' => 1]);
+
+        // Wait for the destroy task before returning. Returning early could
+        // hand the VM's IP back to the pool while the hypervisor still holds
+        // it, causing duplicate allocations on the next provisioning run.
+        $task = (string) ($response['data'] ?? '');
+        if ($task !== '') {
+            $this->waitForTask($task, $node, 600);
+        }
     }
 
     public function startInstance(string $vmid, ?string $node = null): void
     {
         $node = $node ?? $this->locateNode($vmid);
-        $this->client->post(sprintf('nodes/%s/qemu/%s/status/start', $node, $vmid));
+        $response = $this->client->post(sprintf('nodes/%s/qemu/%s/status/start', $node, $vmid));
+
+        // The start request returns a task UPID. Poll it briefly (max 60s) to
+        // catch an immediately failing start (e.g. lock, missing image). A
+        // task that is still running after the window is fine — slow starts
+        // are normal and must not fail provisioning.
+        $task = (string) ($response['data'] ?? '');
+        if ($task !== '') {
+            $this->pollTask($task, $node, 60);
+        }
     }
 
     public function stopInstance(string $vmid, ?string $node = null): void
@@ -253,20 +317,57 @@ class ProxmoxInfrastructureProvider implements InfrastructureProviderInterface
     {
         $node = $node ?? $this->locateNode($vmid);
 
-        $this->client->put(sprintf('nodes/%s/qemu/%s/config', $node, $vmid), [
-            'cores' => $cpu,
-            'memory' => $memory,
-        ]);
+        // Read the VM config once: it identifies the root disk and carries
+        // its current size for the shrink guard below.
+        $config = $this->client->get(sprintf('nodes/%s/qemu/%s/config', $node, $vmid))['data'] ?? [];
 
         if ($disk > 0) {
-            $rootDisk = $this->findRootDisk($vmid, $node);
+            $rootDisk = $this->findRootDisk($vmid, $node, $config);
+
             if ($rootDisk !== null) {
+                $currentGb = $this->diskSizeGb((string) ($config[$rootDisk] ?? ''));
+
+                // Disk shrinking is not supported by Proxmox (and would
+                // destroy customer data) — fail the resize up front.
+                if ($currentGb !== null && $disk < $currentGb) {
+                    throw new InfrastructureException(sprintf('Disk shrinking is not supported: VM %s currently has %d GB, %d GB requested.', $vmid, $currentGb, $disk));
+                }
+
                 $this->client->put(sprintf('nodes/%s/qemu/%s/resize', $node, $vmid), [
                     'disk' => $rootDisk,
                     'size' => sprintf('%dG', $disk),
                 ]);
             }
         }
+
+        $this->client->put(sprintf('nodes/%s/qemu/%s/config', $node, $vmid), [
+            'cores' => $cpu,
+            'memory' => $memory,
+        ]);
+    }
+
+    /**
+     * Extract the current disk size (in GB) from a Proxmox disk config line
+     * such as "local-zfs:vm-100-disk-0,size=40G".
+     */
+    protected function diskSizeGb(string $diskLine): ?int
+    {
+        if (preg_match('/size=(\d+)([KMGT]?)\b/i', $diskLine, $matches) !== 1) {
+            return null;
+        }
+
+        $value = (int) $matches[1];
+        $unit = strtolower($matches[2]);
+
+        $gb = match ($unit) {
+            'k' => $value / 1024 / 1024,
+            'm' => $value / 1024,
+            'g' => (float) $value,
+            't' => $value * 1024,
+            default => $value / 1024 / 1024 / 1024,
+        };
+
+        return (int) ceil($gb);
     }
 
     public function getInstanceStatus(string $vmid, ?string $node = null): string

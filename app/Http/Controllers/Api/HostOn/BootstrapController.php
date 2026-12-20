@@ -48,11 +48,11 @@ class BootstrapController extends Controller
             ->where('step', ProvisioningJob::STEP_INSTALLING_WINGS)
             ->update(['status' => ProvisioningStep::STATUS_SUCCESS, 'finished_at' => now(), 'message' => 'Wings installed and connected.']);
 
-        // Resume the provisioning job — but only if the original queue worker
-        // has already parked it in "waiting_for_bootstrap". If the job is
-        // still running, its in-flight run will observe the used token and
-        // continue on its own.
-        if ($job->status === 'waiting_for_bootstrap') {
+        // Resume the provisioning job. The VM usually calls back while the job
+        // is parked in "waiting_for_bootstrap", but a worker restart or a
+        // concurrent run can leave it in "running". Dispatching in both cases
+        // is harmless: run() is idempotent and skips already-completed steps.
+        if (in_array($job->status, [ProvisioningJob::STATUS_WAITING_FOR_BOOTSTRAP, ProvisioningJob::STATUS_RUNNING], true)) {
             ProcessProvisioningJob::dispatch($job->id);
         }
 

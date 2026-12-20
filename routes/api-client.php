@@ -31,6 +31,21 @@ Route::get('/permissions', [Client\ClientController::class, 'permissions']);
 Route::get('/hoston/catalog', [Client\HostOnOrderController::class, 'catalog']);
 Route::post('/hoston/order', [Client\HostOnOrderController::class, 'order']);
 
+/*
+|--------------------------------------------------------------------------
+| Host-On Games "My Services"
+|--------------------------------------------------------------------------
+|
+| Endpoint: /api/client/hoston/services
+|
+| Lists and shows the authenticated customer's game services. The {service}
+| parameter is the GameService UUID; accessing another customer's service
+| results in a 403.
+|
+*/
+Route::get('/hoston/services', [Client\HostOnServiceController::class, 'index'])->name('api:client.hoston.services');
+Route::get('/hoston/services/{service}', [Client\HostOnServiceController::class, 'show'])->name('api:client.hoston.services.show');
+
 Route::prefix('/account')->middleware(AccountSubject::class)->group(function () {
     Route::prefix('/')->withoutMiddleware(RequireTwoFactorAuthentication::class)->group(function () {
         Route::get('/', [Client\AccountController::class, 'index'])->name('api:client.account');

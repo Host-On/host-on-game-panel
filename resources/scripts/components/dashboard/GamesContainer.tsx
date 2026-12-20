@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import useSWR from 'swr';
-import { Link } from 'react-router-dom';
+import { Link, useHistory } from 'react-router-dom';
 import tw from 'twin.macro';
 import styled from 'styled-components/macro';
 import PageContentBlock from '@/components/elements/PageContentBlock';
@@ -37,8 +37,9 @@ const GameTitle = styled.h2`
 `;
 
 export default () => {
-    const { clearAndAddHttpError, addFlash } = useFlash();
+    const { clearAndAddHttpError } = useFlash();
     const [ordering, setOrdering] = useState<string | null>(null);
+    const history = useHistory();
 
     const { data, error } = useSWR<CatalogEntry[]>('/api/client/hoston/catalog', async () => {
         const response = await http.get('/api/client/hoston/catalog');
@@ -54,8 +55,9 @@ export default () => {
         setOrdering(slug);
         http.post('/api/client/hoston/order', { product: slug })
             .then(() => {
-                addFlash({ type: 'success', key: 'games', message: 'Your game server is being provisioned. Check the dashboard shortly.' });
-                setOrdering(null);
+                // Send the customer to their services overview, where the
+                // provisioning progress of the new order is visible.
+                history.push('/services');
             })
             .catch((err) => {
                 clearAndAddHttpError({ key: 'games', error: err });

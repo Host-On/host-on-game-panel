@@ -124,6 +124,16 @@ class RealModeBootstrapTest extends IntegrationTestCase
         $this->assertSame('waiting_for_bootstrap', $job->status);
         $this->assertNotNull($job->wings_node_id, 'Node must be registered before the VM boots.');
 
+        // The node must be registered under the VM's public (routable) game
+        // IP, never under the non-routable fictional management address.
+        $node = Node::query()->findOrFail($job->wings_node_id);
+        $instance = $job->computeInstance;
+        $this->assertNotNull($instance?->game_ip, 'The compute instance must have a public game IP.');
+        $this->assertSame($instance->game_ip, $node->fqdn, 'The node FQDN must be the public game IP so the panel can reach Wings.');
+        $this->assertSame('https', $node->scheme);
+        $this->assertTrue($node->behind_proxy);
+        $this->assertSame(8080, $node->daemonListen);
+
         $token = BootstrapToken::query()->where('provisioning_job_id', $job->id)->firstOrFail();
         $this->assertNull($token->used_at, 'The token must be unused until the VM calls back.');
 

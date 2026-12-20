@@ -36,15 +36,24 @@ root password is never used or stored.
 - `testConnection` — `GET /nodes`
 - `getNodes` — `GET /nodes`
 - `getNextVmId` — `GET /cluster/nextid`
-- `createInstance` — `POST /nodes/{node}/qemu/{vmid}/clone` (QEMU/KVM), followed
-  by `PUT .../config` (name/cpu/memory/net), `PUT .../resize` (disk) and
-  Cloud-Init injection.
-- `start/stop/reboot` — `POST .../status/{start,shutdown,reboot}`
-- `deleteInstance` — `DELETE /nodes/{node}/qemu/{vmid}`
-- `resizeInstance` — config + resize
+- `createInstance` — `POST /nodes/{node}/qemu/{vmid}/clone` (QEMU/KVM); the
+  clone task is awaited (`waitForTask`, 600 s) **before** `PUT .../config`
+  (name/cpu/memory/net), `PUT .../resize` (disk) and Cloud-Init injection are
+  applied — configuration against a VM that is still cloning fails.
+- `start/stop/reboot` — `POST .../status/{start,shutdown,reboot}`. After a
+  start the returned task UPID is polled for up to 60 s to catch an
+  immediately failing start (e.g. lock errors); a task still running after
+  that window is treated as a normal slow start, not an error.
+- `deleteInstance` — `DELETE /nodes/{node}/qemu/{vmid}`; the destroy task is
+  awaited (`waitForTask`, 600 s) so an IP is never released back into the
+  pool while the hypervisor still holds it.
+- `resizeInstance` — config + resize. Disk shrinking is detected up front
+  (current root disk size from the VM config vs. target) and rejected with
+  `InfrastructureException` — shrinking is unsupported and dangerous.
 - `getInstanceStatus` — `GET .../status/current`
 - `getMetrics` — `GET /nodes/{node}/status`
-- `waitForTask` — polls `GET /nodes/{node}/tasks/{upid}/status`
+- `waitForTask` — polls `GET /nodes/{node}/tasks/{upid}/status`, throws on
+  non-OK `exitstatus` and on timeout
 - snapshots — `POST/GET/DELETE .../snapshot` and rollback
 
 ## VM creation

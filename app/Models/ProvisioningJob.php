@@ -33,6 +33,7 @@ class ProvisioningJob extends Model
     // High-level job statuses.
     public const STATUS_PENDING = 'pending';
     public const STATUS_RUNNING = 'running';
+    public const STATUS_WAITING_FOR_BOOTSTRAP = 'waiting_for_bootstrap';
     public const STATUS_COMPLETED = 'completed';
     public const STATUS_FAILED = 'failed';
     public const STATUS_ROLLING_BACK = 'rolling_back';

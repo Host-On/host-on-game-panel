@@ -41,6 +41,32 @@ sanitized — e.g. `Proxmox task UPID:... timed out after 180s while cloning VM
 18242 on pve-game04`) and the step is marked `failed`. Resources are **not**
 deleted automatically on a transient error.
 
+**Automatic early-phase rollback.** As a narrow exception, a job is rolled
+back automatically when ALL of the following hold (the rollback heuristic):
+
+- the job failed on its **very first attempt** (`attempt_count === 1`),
+- the job is **younger than 5 minutes** (so the failure is still the initial
+  provisioning attempt, not a retry),
+- the compute instance was created (`vmid` and `compute_instance_id` recorded),
+- no game server has been installed yet (`server?->installed_at === null`).
+
+The rollback service itself re-validates ownership (VMID ↔ compute instance ↔
+customer) and **never deletes anything while ownership/state is ambiguous** —
+it then marks the job `failed` with a "manual review required" error and an
+audit entry instead.
+
+## Reaper (`hoston:reap-provisioning`)
+
+Runs every minute (`withoutOverlapping`). It fails two kinds of stuck jobs
+without destroying any infrastructure:
+
+- jobs parked in `waiting_for_bootstrap` whose one-time bootstrap token has
+  expired unused: the token is revoked and the job is failed with
+  `Bootstrap callback not received within TTL; VM may need manual review.` —
+  the VM is intentionally kept for manual inspection;
+- jobs stuck in `running` for more than 30 minutes (worker crash): failed with
+  `Job stalled (worker crash?). Retry available.`
+
 ## Retry
 
 Administrators (or the API) can re-queue a failed job. The job transitions back
@@ -54,8 +80,17 @@ For an unrecoverable failure, resources are cleaned in reverse order:
 game server → node → VM → IP allocation
 ```
 
+Each completed phase is recorded in `provisioning_jobs.rollback_state`
+(`server`, `node`, `vm`, `ip`, `complete`) so a partially completed rollback is
+visible and can be resumed. Game licenses allocated to the service are
+returned to their pool as a best-effort final step.
+
 Resources whose ownership/state is ambiguous are never deleted automatically;
-they are flagged for manual review.
+they are flagged for manual review. Ambiguity means e.g. the job has no VMID
+but a compute instance record exists, the recorded VMIDs disagree, or the
+instance belongs to another customer. In these cases the rollback aborts
+before destroying anything, writes a `provisioning.rollback` failure audit
+entry and marks the job `failed` with a "manual review required" error.
 
 ## Real mode (production Proxmox)
 
@@ -66,10 +101,17 @@ On a real cluster the flow is fully automated:
    storage (`config/hoston.wings.snippet_storage`, default `local`) and attached
    to the VM via `cicustom`.
 2. The node is registered **before** the VM starts, so the VM can fetch its
-   Wings configuration on first boot.
+   Wings configuration on first boot. The node FQDN is the VM's **public game
+   IP** (routable), not the internal management address — the panel has to be
+   able to reach Wings.
 3. On first boot the VM's script installs Docker + Wings, fetches the node
    configuration from the panel using the token (`POST /api/hoston/bootstrap`)
    and starts Wings. The panel consumes the token and resumes the job.
+   The script only writes `config.yml` if the callback actually delivered a
+   valid configuration (retry loop, 10 min) and runs a Wings health check
+   (`https://localhost:8080`, 30 × 10 s) afterwards; on any failure it drops a
+   `/var/lib/pterodactyl/BOOTSTRAP_FAILED` marker and exits non-zero, which
+   makes a silently broken VM detectable.
 4. The game server is created and registered on its Wings node
    (`DaemonServerRepository::create`) — the egg installation runs through the
    standard Wings mechanism and reports back via the install callback, which
@@ -77,6 +119,16 @@ On a real cluster the flow is fully automated:
 
 The token expires, is single-use and scoped to the job. The snippet is deleted
 after provisioning.
+
+### License variables
+
+If the game catalog requires a commercial license (`requires_license`), the
+license key is written into the server's egg variable environment so Wings
+receives it. The corresponding `egg_variables` record (`env_variable` matching
+the catalog's `license_variable`, or the license pool's) is forced to
+`user_viewable = 0` / `user_editable = 0` during provisioning, because the
+client API exposes exactly the viewable egg variables. The key itself stays in
+`server_variables` for Wings; it never reaches the customer API.
 
 ## Demo mode
 

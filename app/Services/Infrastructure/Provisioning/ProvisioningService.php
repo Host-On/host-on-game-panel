@@ -11,6 +11,7 @@ use Pterodactyl\Models\User;
 use Pterodactyl\Models\Server;
 use Pterodactyl\Models\Location;
 use Pterodactyl\Models\Allocation;
+use Pterodactyl\Models\EggVariable;
 use Pterodactyl\Models\GameService;
 use Pterodactyl\Models\ComputeInstance;
 use Pterodactyl\Models\GameLicensePool;
@@ -43,6 +44,11 @@ use Pterodactyl\Contracts\Infrastructure\InfrastructureProviderInterface;
  */
 class ProvisioningService
 {
+    /**
+     * Maximum number of ports a single "start-end" port range may expand to.
+     */
+    public const MAX_PORTS_PER_RANGE = 50;
+
     public function __construct(
         protected ConnectionInterface $connection,
         protected InfrastructureProviderManager $providerManager,
@@ -55,6 +61,7 @@ class ProvisioningService
         protected IpPoolService $ipPool,
         protected GameLicenseService $gameLicenses,
         protected \Pterodactyl\Services\Infrastructure\InfrastructureAuditService $audit,
+        protected ProvisioningRollbackService $rollback,
     ) {
     }
 
@@ -121,9 +128,9 @@ class ProvisioningService
                 $result = $this->runStep($job, $step);
 
                 if ($result === 'pause') {
-                    $job->update(['status' => 'waiting_for_bootstrap']);
+                    $job->update(['status' => ProvisioningJob::STATUS_WAITING_FOR_BOOTSTRAP]);
 
-                    return 'waiting_for_bootstrap';
+                    return ProvisioningJob::STATUS_WAITING_FOR_BOOTSTRAP;
                 }
             }
 
@@ -191,6 +198,13 @@ class ProvisioningService
 
     /**
      * Mark a job as failed and record the error.
+     *
+     * For brand-new jobs (first attempt, younger than 5 minutes) that failed
+     * AFTER their VM was created but BEFORE any game server was installed,
+     * an automatic rollback is attempted via {@see ProvisioningRollbackService}
+     * (see {@see shouldAutoRollback} for the exact heuristic). Ambiguous
+     * resources are never deleted — the rollback service flags them for
+     * manual review instead.
      */
     protected function fail(ProvisioningJob $job, \Throwable $exception): string
     {
@@ -206,7 +220,69 @@ class ProvisioningService
 
         $this->markStep($job, $job->current_step, ProvisioningStep::STATUS_FAILED, $exception->getMessage());
 
+        if ($this->shouldAutoRollback($job)) {
+            try {
+                $this->rollback->handle($job->fresh() ?? $job);
+            } catch (\Throwable $rollbackException) {
+                // The rollback must never mask the original provisioning error.
+                report($rollbackException);
+            }
+
+            $job->refresh();
+
+            return $job->status;
+        }
+
         return ProvisioningJob::STATUS_FAILED;
+    }
+
+    /**
+     * Run a full rollback for a provisioning job (administrative entry point).
+     */
+    public function rollback(ProvisioningJob $job): void
+    {
+        $this->rollback->handle($job);
+    }
+
+    /**
+     * Heuristic deciding whether a failed job is rolled back automatically.
+     *
+     * The intent is to clean up VMs that failed during their EARLY phases —
+     * e.g. the Wings bootstrap never arrived — before they pile up as
+     * unreachable zombies. All conditions must hold:
+     *
+     * - the job failed on its very first attempt (attempt_count === 1), so
+     *   retried jobs (attempted at least once before) are never touched;
+     * - the job is younger than 5 minutes, keeping the window small enough
+     *   that the failure is still the "initial" provisioning attempt;
+     * - the compute instance was created (vmid + instance recorded), because
+     *   a rollback of a job without any resources is a no-op anyway;
+     * - no game server was installed yet, so a customer-facing, usable
+     *   server is never destroyed automatically.
+     *
+     * The rollback service itself additionally refuses to delete anything
+     * when ownership or state is ambiguous — it then only marks the job for
+     * manual review.
+     */
+    protected function shouldAutoRollback(ProvisioningJob $job): bool
+    {
+        if ((int) $job->attempt_count !== 1) {
+            return false;
+        }
+
+        if ($job->created_at === null || $job->created_at->addMinutes(5)->isPast()) {
+            return false;
+        }
+
+        if ($job->vmid === null || $job->compute_instance_id === null) {
+            return false;
+        }
+
+        if ($job->server_id !== null && $job->server?->installed_at !== null) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -227,6 +303,15 @@ class ProvisioningService
 
         $method = 'step' . Str::studly($step);
         $result = $this->{$method}($job);
+
+        // A paused step is NOT complete: keep it in "running" state so the
+        // timeline shows the job is parked until the VM bootstrap callback
+        // resumes it.
+        if ($result === 'pause') {
+            $this->markStep($job, $step, ProvisioningStep::STATUS_RUNNING, 'Awaiting VM bootstrap callback…');
+
+            return 'pause';
+        }
 
         $this->markStep($job, $step, ProvisioningStep::STATUS_SUCCESS);
 
@@ -509,15 +594,26 @@ chmod u+x /usr/local/bin/wings
 
 # Fetch the node configuration from the panel using the one-time token.
 # The VM may boot before the panel finished registering the node, so retry.
+BOOTSTRAP_OK=0
 for i in $(seq 1 60); do
     curl -s -X POST "$PANEL_URL/api/hoston/bootstrap" \
         -H "Content-Type: application/json" \
-        -d "{\"token\":\"$BOOTSTRAP_TOKEN\"}" > /tmp/hoston-bootstrap.json
+        -d "{\"token\":\"$BOOTSTRAP_TOKEN\"}" > /tmp/hoston-bootstrap.json || true
     if jq -e '.wings.config' /tmp/hoston-bootstrap.json > /dev/null 2>&1; then
+        BOOTSTRAP_OK=1
         break
     fi
     sleep 10
 done
+
+# Only write the configuration (and continue) when the panel actually
+# delivered a valid Wings configuration. Otherwise the VM would boot with an
+# empty/broken config.yml and look "provisioned" while being unusable.
+if [ "$BOOTSTRAP_OK" -ne 1 ]; then
+    echo "Bootstrap failed: no valid Wings configuration received from the panel (token expired or panel unreachable)."
+    touch /var/lib/pterodactyl/BOOTSTRAP_FAILED
+    exit 1
+fi
 
 jq -r '.wings.config' /tmp/hoston-bootstrap.json > /etc/pterodactyl/config.yml
 rm -f /tmp/hoston-bootstrap.json
@@ -546,6 +642,24 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable --now wings
+
+# Health check: Wings must be active and answering on its listen port
+# (30 attempts x 10s = 5 minutes). Without this check a VM whose Wings
+# crashed on startup would silently "pass" provisioning.
+HEALTHY=0
+for i in $(seq 1 30); do
+    if systemctl is-active --quiet wings && curl -sk --max-time 5 https://localhost:8080 >/dev/null 2>&1; then
+        HEALTHY=1
+        break
+    fi
+    sleep 10
+done
+
+if [ "$HEALTHY" -ne 1 ]; then
+    echo "Bootstrap failed: Wings did not become healthy within 300 seconds (see journalctl -u wings)."
+    touch /var/lib/pterodactyl/BOOTSTRAP_FAILED
+    exit 1
+fi
 SCRIPT;
 
         return str_replace(
@@ -577,8 +691,11 @@ SCRIPT;
 
         $status = $provider->getInstanceStatus($job->vmid, $this->hostExternalId($job));
 
-        if (!in_array($status, ['running', 'stopped'], true)) {
-            throw new InfrastructureException(sprintf('VM %s did not reach a stable state (status: %s).', $job->vmid, $status));
+        // Only a VM that is actually running can be bootstrapped. A "stopped"
+        // status after the start request means the VM crashed or shut down
+        // immediately and must not be treated as a stable state.
+        if ($status !== 'running') {
+            throw new InfrastructureException(sprintf('VM %s did not reach running state (status: %s).', $job->vmid, $status));
         }
 
         $job->computeInstance?->update(['status' => ComputeInstance::STATUS_RUNNING, 'provisioned_at' => now()]);
@@ -625,13 +742,23 @@ SCRIPT;
     protected function stepRegisteringNode(ProvisioningJob $job): string
     {
         $instance = $job->computeInstance;
-        $ip = $instance?->management_ip;
+
+        // The panel (and its queue workers) must be able to REACH Wings, so
+        // the node FQDN has to be the VM's dedicated PUBLIC IP from the pool.
+        // The fictional RFC1918 management address is not routable and would
+        // leave Wings permanently unreachable; it stays recorded on the
+        // compute instance for internal (future) use only.
+        $fqdn = $instance?->game_ip;
+
+        if (empty($fqdn)) {
+            throw new InfrastructureException('The compute instance has no public game IP to register the Wings node under.');
+        }
 
         $node = $this->nodeCreation->handle([
             'public' => false,
             'name' => $instance?->hostname ?? $job->external_id,
             'location_id' => $job->location_id,
-            'fqdn' => $ip,
+            'fqdn' => $fqdn,
             'scheme' => 'https',
             'behind_proxy' => true,
             'memory' => $job->profile->memory,
@@ -649,7 +776,11 @@ SCRIPT;
         $instance?->update(['wings_node_id' => $node->id]);
         $job->update(['wings_node_id' => $node->id]);
 
-        $this->markStep($job, ProvisioningJob::STEP_REGISTERING_NODE, ProvisioningStep::STATUS_SUCCESS, sprintf('Managed node %d registered.', $node->id));
+        $this->markStep($job, ProvisioningJob::STEP_REGISTERING_NODE, ProvisioningStep::STATUS_SUCCESS, sprintf(
+            'Managed node %d registered under public IP %s.',
+            $node->id,
+            $fqdn
+        ));
 
         return 'done';
     }
@@ -1037,6 +1168,68 @@ SCRIPT;
         if (!empty($records)) {
             $this->serverVariableRepository->insert($records);
         }
+
+        $this->hideLicenseVariables($egg, $job);
+    }
+
+    /**
+     * Hide the license-carrying egg variables from the customer.
+     *
+     * DECISION (delivery path): the client API exposes server variables via
+     * `Server::variables()` (egg_variables joined with server_variables) and
+     * `ServerTransformer::includeVariables` filters on
+     * `egg_variables.user_viewable = true`; `EggVariableTransformer` in
+     * addition nulls the value of any non-viewable variable. So the only safe
+     * place within provisioning is the `egg_variables` record itself: if the
+     * egg ships the license variable as viewable/editable, we flip it to
+     * hidden here. The egg is only mutated for variables that are explicitly
+     * the catalog's (or its license pool's) license variable — commercial
+     * license keys must never reach the customer API, while the value itself
+     * keeps being delivered to Wings via `server_variables`.
+     *
+     * Alternatives rejected: mutating the transformer (out of provisioning's
+     * scope) or skipping the variable entirely (Wings needs the value to
+     * authenticate the game against the license server).
+     */
+    protected function hideLicenseVariables(Egg $egg, ProvisioningJob $job): void
+    {
+        $catalog = $job->profile?->catalog;
+
+        if (!$catalog || !$catalog->requires_license) {
+            return;
+        }
+
+        $licenseVariables = collect([$catalog->license_variable ?? null])
+            ->merge(GameLicensePool::query()
+                ->where('game_catalog_id', $catalog->id)
+                ->where('enabled', true)
+                ->pluck('license_variable'))
+            ->filter()
+            ->unique()
+            ->all();
+
+        if (empty($licenseVariables)) {
+            return;
+        }
+
+        $hidden = EggVariable::query()
+            ->where('egg_id', $egg->id)
+            ->whereIn('env_variable', $licenseVariables)
+            ->where(function ($q) {
+                $q->where('user_viewable', true)->orWhere('user_editable', true);
+            })
+            ->get();
+
+        foreach ($hidden as $variable) {
+            $variable->update(['user_viewable' => false, 'user_editable' => false]);
+
+            $this->audit->record('egg.license_variable_hidden', [
+                'server_id' => $job->server_id,
+                'target_type' => 'egg_variable',
+                'target_id' => (string) $variable->id,
+                'after' => ['env_variable' => $variable->env_variable, 'user_viewable' => false, 'user_editable' => false],
+            ]);
+        }
     }
 
     /**
@@ -1047,7 +1240,7 @@ SCRIPT;
      */
     protected function defaultEnvironment(Egg $egg, ProvisioningJob $job): array
     {
-        $defaults = \Pterodactyl\Models\EggVariable::query()
+        $defaults = EggVariable::query()
             ->where('egg_id', $egg->id)
             ->get()
             ->mapWithKeys(function ($v) {
@@ -1097,11 +1290,65 @@ SCRIPT;
         return [$pool->license_variable => $key];
     }
 
-    protected function generateVariableValue(\Pterodactyl\Models\EggVariable $variable): string
+    protected function generateVariableValue(EggVariable $variable): string
     {
         $secretish = preg_match('/(pass|secret|token|key)/i', $variable->env_variable . ' ' . $variable->name) === 1;
 
         return $secretish ? Str::random(24) : Str::random(12);
+    }
+
+    /**
+     * Parse the configured game ports into a flat list of integer ports.
+     *
+     * Supported formats:
+     * - single ports: `25565`, `25565/udp`, `25565/tcp`
+     * - ranges: `27015-27020` (optionally with a protocol suffix), expanded
+     *   into individual ports — guarded by {@see MAX_PORTS_PER_RANGE} so a
+     *   mistyped range can never flood the allocation step.
+     */
+    public static function parsePorts(array $ports): array
+    {
+        $expanded = [];
+
+        foreach ($ports as $port) {
+            $entry = trim((string) $port);
+
+            // Drop a trailing protocol suffix ("27015-27020/udp", "25565/tcp").
+            $entry = preg_replace('#/[a-z]+$#i', '', $entry);
+
+            if (preg_match('/^(\d+)\s*-\s*(\d+)$/', $entry, $matches) === 1) {
+                $start = (int) $matches[1];
+                $end = (int) $matches[2];
+
+                if ($end < $start) {
+                    [$start, $end] = [$end, $start];
+                }
+
+                if ($end - $start + 1 > self::MAX_PORTS_PER_RANGE) {
+                    throw new InfrastructureException(sprintf('Port range "%s" exceeds the maximum of %d ports per range.', $entry, self::MAX_PORTS_PER_RANGE));
+                }
+
+                for ($p = $start; $p <= $end; ++$p) {
+                    $expanded[] = $p;
+                }
+
+                continue;
+            }
+
+            $digits = preg_replace('/\D/', '', $entry);
+
+            if ($digits !== null && $digits !== '') {
+                $expanded[] = (int) $digits;
+            }
+        }
+
+        $ports = array_values(array_unique($expanded));
+
+        if (empty($ports)) {
+            $ports = [25565];
+        }
+
+        return $ports;
     }
 
     protected function gamePorts(ProvisioningJob $job): array
@@ -1109,15 +1356,7 @@ SCRIPT;
         $profile = $job->profile;
         $ports = $profile->ports ?? $profile->catalog?->ports ?? [];
 
-        $ports = collect($ports)->map(function ($port) {
-            return (int) preg_replace('/\D/', '', (string) $port);
-        })->filter()->values()->toArray();
-
-        if (empty($ports)) {
-            $ports = [25565];
-        }
-
-        return $ports;
+        return self::parsePorts($ports);
     }
 
     protected function hasBootstrapToken(ProvisioningJob $job): bool

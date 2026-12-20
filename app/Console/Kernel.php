@@ -34,6 +34,10 @@ class Kernel extends ConsoleKernel
         // Automatically refresh hypervisor hosts from Proxmox every 5 minutes.
         $schedule->command(\Pterodactyl\Console\Commands\HostOn\SyncClusterHostsCommand::class)->everyFiveMinutes()->withoutOverlapping();
 
+        // Reap stuck provisioning jobs (expired bootstrap callbacks, stalled
+        // workers) every minute.
+        $schedule->command(\Pterodactyl\Console\Commands\HostOn\ReapProvisioningCommand::class)->everyMinute()->withoutOverlapping();
+
         // Execute scheduled commands for servers every minute, as if there was a normal cron running.
         $schedule->command(ProcessRunnableCommand::class)->everyMinute()->withoutOverlapping();
         $schedule->command(CleanServiceBackupFilesCommand::class)->daily();

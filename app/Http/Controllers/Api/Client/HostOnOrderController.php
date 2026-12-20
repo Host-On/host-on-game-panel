@@ -48,6 +48,16 @@ class HostOnOrderController extends ClientApiController
         );
     }
 
+    /**
+     * Places a new order and starts provisioning it.
+     *
+     * The response contains:
+     *  - `service_id`: the UUID of the created {@see GameService}. Use it to
+     *    fetch the service later via `GET /api/client/hoston/services/{service_id}`
+     *    or list all of a customer's services via `GET /api/client/hoston/services`.
+     *  - `provisioning_id`: the UUID of the provisioning job tracking progress.
+     *  - `status`: the initial status of the provisioning job.
+     */
     public function order(): JsonResponse
     {
         $data = $this->request->validate([
