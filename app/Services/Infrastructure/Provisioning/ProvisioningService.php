@@ -354,9 +354,19 @@ class ProvisioningService
         $profile = $job->profile;
 
         // For a shared game (installed onto the customer's existing game
-        // cloud) there is no host selection: we reuse the customer's cloud.
+        // cloud) there is no host selection: we reuse the customer's cloud —
+        // either the one explicitly chosen in the order
+        // (configuration['compute_instance']) or, as fallback, the newest
+        // running cloud of this customer.
         if ($profile->infrastructure_type === ResourceProfile::INFRA_SHARED) {
-            $cloud = $this->resolveSharedCloud($job);
+            $cloud = $this->resolveSharedCloud(
+                $job,
+                $job->service?->configuration['compute_instance'] ?? null
+            );
+
+            // Kapazität: die Cloud muss den RAM für das neue Game noch
+            // hergeben — belegte Games zählen mit.
+            $this->assertCloudCapacity($cloud, $profile);
 
             $job->update([
                 'compute_instance_id' => $cloud->id,
@@ -1060,10 +1070,29 @@ SCRIPT;
      * Find the customer's existing game cloud (a running compute instance with
      * a registered Wings node) to install a shared game server onto.
      *
+     * Wenn der Kunde bei der Bestellung gezielt eine seiner Clouds gewählt
+     * hat (UUID), wird genau diese verwendet — inklusive Ownership-Check.
+     * Ohne Angabe gilt wie bisher die neueste laufende Cloud des Kunden.
+     *
      * @throws InfrastructureException
      */
-    protected function resolveSharedCloud(ProvisioningJob $job): ComputeInstance
+    protected function resolveSharedCloud(ProvisioningJob $job, ?string $instanceUuid = null): ComputeInstance
     {
+        if (!empty($instanceUuid)) {
+            $cloud = ComputeInstance::query()
+                ->where('uuid', $instanceUuid)
+                ->where('customer_id', $job->user_id)
+                ->where('status', ComputeInstance::STATUS_RUNNING)
+                ->whereNotNull('wings_node_id')
+                ->first();
+
+            if (!$cloud) {
+                throw new InfrastructureException('Cloud not found or not accessible.');
+            }
+
+            return $cloud;
+        }
+
         $cloud = ComputeInstance::query()
             ->where('customer_id', $job->user_id)
             ->where('status', ComputeInstance::STATUS_RUNNING)
@@ -1076,6 +1105,36 @@ SCRIPT;
         }
 
         return $cloud;
+    }
+
+    /**
+     * Stellt sicher, dass die Ziel-Cloud noch genug RAM für das neue
+     * Shared-Game hergibt. Belegt zählen alle nicht-terminierten Game-Services
+     * mit eigenem Game-Server auf der Cloud (auch suspended — sie belegen
+     * weiterhin VM-RAM).
+     *
+     * @throws InfrastructureException
+     */
+    protected function assertCloudCapacity(ComputeInstance $cloud, ResourceProfile $profile): void
+    {
+        $used = GameService::query()
+            ->where('compute_instance_id', $cloud->id)
+            ->whereNotNull('server_id')
+            ->where('status', '!=', GameService::STATUS_TERMINATED)
+            ->with('profile')
+            ->get()
+            ->sum(fn (GameService $game) => (int) ($game->profile?->game_memory ?? 0));
+
+        $requested = (int) $profile->game_memory;
+
+        if ($used + $requested > $cloud->memory) {
+            throw new InfrastructureException(sprintf(
+                'Not enough capacity on the selected cloud: used %d MB + requested %d MB exceeds %d MB.',
+                $used,
+                $requested,
+                $cloud->memory
+            ));
+        }
     }
 
     protected function isDemo(ProvisioningJob $job): bool

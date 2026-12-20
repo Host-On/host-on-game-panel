@@ -32,6 +32,11 @@ return [
         'order_another' => 'Order another game',
         'open_server' => 'Open server →',
         'vm_status' => 'VM {{status}}',
+        'delete_game' => 'Delete game',
+        'delete_game_confirm' => 'Remove this game server? The game data will be deleted.',
+        'delete_cloud' => 'Delete cloud',
+        'delete_cloud_confirm' => 'Terminate the game cloud VM? This cannot be undone.',
+        'delete_cloud_blocked' => 'Remove the installed games first',
     ],
 
     // Dashboard notice above the server list (ProvisioningNotice).

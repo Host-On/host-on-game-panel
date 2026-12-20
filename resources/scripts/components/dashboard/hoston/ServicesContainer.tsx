@@ -8,6 +8,7 @@ import PageContentBlock from '@/components/elements/PageContentBlock';
 import Translate from '@/components/elements/Translate';
 import { HostOnService } from '@/api/hoston/types';
 import getServices from '@/api/hoston/getServices';
+import deleteService from '@/api/hoston/deleteService';
 import { isProvisioningActive } from '@/api/hoston/status';
 import useFlash from '@/plugins/useFlash';
 import CloudCard from '@/components/dashboard/hoston/CloudCard';
@@ -78,6 +79,19 @@ export default () => {
         if (!error) clearFlashes('services');
     }, [error]);
 
+    // Zentraler Delete-Handler: dispatcht den asynchronen Terminate-Job,
+    // revalidiert die Services-Liste und flasht Fehler in den "services"-Key.
+    // Nur der Delete wird angeboten — Suspend/Unsuspend ist ein Billing-
+    // Feature und gehört bewusst nicht in den Kunden-Selbstservice.
+    const handleDelete = async (uuid: string) => {
+        try {
+            await deleteService(uuid);
+            await revalidate();
+        } catch (deleteError) {
+            clearAndAddHttpError({ key: 'services', error: deleteError });
+        }
+    };
+
     if (!services) {
         return (
             <PageContentBlock title={t('services.title')} showFlashKey={'services'}>
@@ -128,6 +142,7 @@ export default () => {
                                 key={cloud.id}
                                 cloud={cloud}
                                 games={cloudGames.filter((game) => game.compute_instance_id === cloud.compute_instance_id)}
+                                onDeleteService={handleDelete}
                             />
                         ))}
                     </div>
@@ -138,7 +153,7 @@ export default () => {
                     <h2 css={tw`text-xl font-header font-medium text-neutral-200 mb-4`}>{t('services.games')}</h2>
                     <div css={tw`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6`}>
                         {games.map((service) => (
-                            <GameCard key={service.id} service={service} />
+                            <GameCard key={service.id} service={service} onDelete={() => handleDelete(service.id)} />
                         ))}
                     </div>
                 </div>

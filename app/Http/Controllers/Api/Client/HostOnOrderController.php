@@ -3,9 +3,11 @@
 namespace Pterodactyl\Http\Controllers\Api\Client;
 
 use Illuminate\Http\JsonResponse;
+use Pterodactyl\Models\ComputeInstance;
 use Pterodactyl\Models\ResourceProfile;
 use Pterodactyl\Models\GameCatalogEntry;
 use Pterodactyl\Jobs\ProcessProvisioningJob;
+use Illuminate\Validation\ValidationException;
 use Pterodactyl\Services\Infrastructure\Provisioning\ProvisioningService;
 
 /**
@@ -57,6 +59,10 @@ class HostOnOrderController extends ClientApiController
      *    or list all of a customer's services via `GET /api/client/hoston/services`.
      *  - `provisioning_id`: the UUID of the provisioning job tracking progress.
      *  - `status`: the initial status of the provisioning job.
+     *
+     * For shared products an optional `compute_instance` (UUID of one of the
+     * customer's game clouds) selects the target cloud explicitly. Without it
+     * the provisioning falls back to the customer's newest running cloud.
      */
     public function order(): JsonResponse
     {
@@ -64,14 +70,40 @@ class HostOnOrderController extends ClientApiController
             'product' => 'required|string|exists:resource_profiles,slug',
             'location' => 'nullable|string',
             'name' => 'nullable|string|max:191',
+            // Optionale Ziel-Cloud (UUID) für Shared-Bestellungen.
+            'compute_instance' => 'nullable|string|uuid',
         ]);
 
-        $job = $this->provisioning->create([
+        $attributes = [
             'user_id' => $this->request->user()->id,
             'product' => $data['product'],
             'location' => $data['location'] ?? null,
             'name' => $data['name'] ?? null,
-        ]);
+        ];
+
+        // Gewünschte Ziel-Cloud nur übernehmen, wenn sie dem Kunden gehört und
+        // einsatzbereit ist (läuft, Wings-Node registriert). Die eigentliche
+        // Kapazitätsprüfung erfolgt asynchron im Provisioning
+        // (stepSelectingHost) — dort schlägt die Bestellung sauber fehl, wenn
+        // der RAM nicht reicht.
+        if (!empty($data['compute_instance'])) {
+            $cloud = ComputeInstance::query()
+                ->where('uuid', $data['compute_instance'])
+                ->where('customer_id', $this->request->user()->id)
+                ->where('status', ComputeInstance::STATUS_RUNNING)
+                ->whereNotNull('wings_node_id')
+                ->first();
+
+            if (!$cloud) {
+                throw ValidationException::withMessages(['compute_instance' => ['The selected game cloud does not exist or is not ready.']]);
+            }
+
+            // Nur setzen, wenn gewählt — sonst die Konfiguration nicht
+            // anfassen (ProvisioningService::create reicht sie 1:1 durch).
+            $attributes['configuration'] = ['compute_instance' => $cloud->uuid];
+        }
+
+        $job = $this->provisioning->create($attributes);
 
         ProcessProvisioningJob::dispatch($job->id);
 

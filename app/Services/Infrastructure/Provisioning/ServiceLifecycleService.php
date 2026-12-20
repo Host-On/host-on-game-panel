@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Pterodactyl\Models\GameService;
 use Pterodactyl\Models\ComputeInstance;
+use Pterodactyl\Models\ResourceProfile;
+use Pterodactyl\Exceptions\DisplayException;
 use Pterodactyl\Models\InfrastructureCluster;
 use Illuminate\Validation\ValidationException;
 use Pterodactyl\Services\Nodes\NodeDeletionService;
@@ -41,6 +43,11 @@ class ServiceLifecycleService
         $instance = $service->computeInstance;
         $isDemo = $instance?->cluster?->type === InfrastructureCluster::TYPE_FAKE;
 
+        // Ein Shared-Game hängt auf der Cloud-VM des Kunden — dort können
+        // weitere Games desselben Kunden laufen. Eine Suspension darf deshalb
+        // nur den Game-Server treffen, niemals die gesamte VM stoppen.
+        $isShared = $this->isSharedGame($service);
+
         // Ausgangszustände merken, um bei einem fehlgeschlagenen remote Aufruf
         // den DB-Zustand per rollback-Update zurücksetzen zu können.
         $previous = [
@@ -53,23 +60,29 @@ class ServiceLifecycleService
         //    GameService auf "suspended". Der Server-Status wird im Demo-Modus
         //    direkt gesetzt; im Echtbetrieb übernimmt das der SuspensionService
         //    mit seinem eigenen DB-Handling (siehe unten).
-        DB::transaction(function () use ($service, $instance, $isDemo): void {
+        //    Bei Shared-Games bleibt der VM-Status unberührt — die Cloud läuft
+        //    weiter, nur der Game-Server wird suspended.
+        DB::transaction(function () use ($service, $instance, $isDemo, $isShared): void {
             if ($service->server && $isDemo) {
                 // Demo clusters have no live daemon — set the status directly.
                 $service->server->update(['status' => \Pterodactyl\Models\Server::STATUS_SUSPENDED]);
             }
 
-            $instance?->update(['status' => ComputeInstance::STATUS_SUSPENDED]);
+            if (!$isShared) {
+                $instance?->update(['status' => ComputeInstance::STATUS_SUSPENDED]);
+            }
+
             $service->update(['status' => GameService::STATUS_SUSPENDED]);
         });
 
         try {
             // 2. Remote-Aktionen — bewusst NACH der DB-Änderung, und die VM
-            //    zuerst: schlägt das Stoppen fehl, ist der Server noch unangetastet
-            //    und nur der DB-Zustand muss zurückgerollt werden. Die Wings-
-            //    Suspension danach kann ihr eigenes DB-Handling und Revert
-            //    erledigen (SuspensionService).
-            if ($instance) {
+            //    zuerst: schlägt das Stoppen fehl, ist der Server noch
+            //    unangetastet und nur der DB-Zustand muss zurückgerollt
+            //    werden. Die Wings-Suspension danach kann ihr eigenes
+            //    DB-Handling und Revert erledigen (SuspensionService).
+            //    Bei Shared-Games wird die VM bewusst NICHT gestoppt.
+            if (!$isShared && $instance) {
                 $this->provider($instance)->stopInstance(
                     $instance->vmid,
                     $instance->host?->external_id ?? $instance->host?->name
@@ -84,11 +97,15 @@ class ServiceLifecycleService
             //    bereits committet — den DB-Zustand daher invers zurücksetzen,
             //    damit ein Proxmox/Wings-Fehler keinen inkonsistenten Zustand
             //    hinterlässt (Service meldet "suspended", VM läuft aber weiter).
+            //    Nur zurücksetzen, was wir auch geändert haben.
             if ($service->server && $isDemo) {
                 $service->server->update(['status' => $previous['server']]);
             }
 
-            $instance?->update(['status' => $previous['instance']]);
+            if (!$isShared) {
+                $instance?->update(['status' => $previous['instance']]);
+            }
+
             $service->update(['status' => $previous['service']]);
 
             throw $exception;
@@ -108,6 +125,12 @@ class ServiceLifecycleService
         $instance = $service->computeInstance;
         $isDemo = $instance?->cluster?->type === InfrastructureCluster::TYPE_FAKE;
 
+        // Shared-Game: die Cloud-VM läuft bereits weiter (sie wurde bei der
+        // Suspension nie gestoppt) — hier wird nur die Wings-Suspension
+        // aufgehoben. Die VM darf nicht mitgestartet werden, auf ihr laufen
+        // ggf. weitere Games des Kunden.
+        $isShared = $this->isSharedGame($service);
+
         $previous = [
             'server' => $service->server?->status,
             'instance' => $instance?->status,
@@ -116,18 +139,22 @@ class ServiceLifecycleService
 
         // 1. DB-Zustand zuerst (transagiert), remote Aktionen danach —
         //    gleiche Struktur wie bei suspend().
-        DB::transaction(function () use ($service, $instance, $isDemo): void {
+        DB::transaction(function () use ($service, $instance, $isDemo, $isShared): void {
             if ($service->server && $isDemo) {
                 $service->server->update(['status' => null]);
             }
 
-            $instance?->update(['status' => ComputeInstance::STATUS_RUNNING]);
+            if (!$isShared) {
+                $instance?->update(['status' => ComputeInstance::STATUS_RUNNING]);
+            }
+
             $service->update(['status' => GameService::STATUS_ACTIVE]);
         });
 
         try {
-            // 2. VM zuerst starten, dann die Wings-Suspension aufheben.
-            if ($instance) {
+            // 2. VM zuerst starten, dann die Wings-Suspension aufheben —
+            //    bei Shared-Games nur die Wings-Suspension.
+            if (!$isShared && $instance) {
                 $this->provider($instance)->startInstance(
                     $instance->vmid,
                     $instance->host?->external_id ?? $instance->host?->name
@@ -138,12 +165,16 @@ class ServiceLifecycleService
                 $this->suspension->toggle($service->server, SuspensionService::ACTION_UNSUSPEND);
             }
         } catch (\Throwable $exception) {
-            // 3. rollback-Update wie bei suspend().
+            // 3. rollback-Update wie bei suspend() — nur was wir geändert
+            //    haben (bei Shared-Games war es nie der VM-Status).
             if ($service->server && $isDemo) {
                 $service->server->update(['status' => $previous['server']]);
             }
 
-            $instance?->update(['status' => $previous['instance']]);
+            if (!$isShared) {
+                $instance?->update(['status' => $previous['instance']]);
+            }
+
             $service->update(['status' => $previous['service']]);
 
             throw $exception;
@@ -160,14 +191,68 @@ class ServiceLifecycleService
 
     public function terminate(GameService $service): void
     {
+        $instance = $service->computeInstance;
+
+        // Entscheidungslogik: Shared-Game vs. Cloud vs. Dedicated (siehe
+        // isSharedGame / Kommentar unten).
+        $isShared = $this->isSharedGame($service);
+
+        // Eine Game Cloud (Profil "cloud", kein eigener Game-Server) darf
+        // NICHT gelöscht werden, solange noch Spiele auf ihr installiert sind
+        // — sonst würden die Games des Kunden stillschweigend mit der VM
+        // vernichtet. Früh und sauber ablehnen, BEVOR irgendeine Änderung
+        // passiert (Status bleibt unverändert).
+        if (!$isShared && $instance && $service->server_id === null
+            && $service->profile?->infrastructure_type === ResourceProfile::INFRA_CLOUD
+            && $this->countInstalledGames($instance->id, $service->id) > 0) {
+            throw new DisplayException('Cannot terminate a game cloud that still has games installed. Remove the games first.');
+        }
+
         $service->update(['status' => GameService::STATUS_TERMINATING]);
 
+        // SHARED-FALL: Das Game läuft auf der Cloud-VM des Kunden
+        // (compute_instance zeigt auf die Cloud, nicht auf eine eigene VM).
+        // Nur der Pterodactyl-Game-Server wird entfernt — die Cloud-VM
+        // (inkl. Wings-Node, öffentlicher IP und ggf. weiteren Games des
+        // Kunden) bleibt unangetastet.
+        if ($isShared) {
+            if ($service->server) {
+                $this->serverDeletion->withForce()->handle($service->server);
+            }
+
+            // Freigebene kommerzielle Spiellizenz zurück in den Pool.
+            $this->gameLicenses->releaseForService($service);
+
+            // Der Game-Server wurde oben gelöscht — Refresh, damit server_id
+            // den echten DB-Zustand (null via FK set null) spiegelt und der
+            // FK-Constraint des Audit-Logs nicht verletzt wird.
+            $service->refresh();
+
+            $auditAttributes = [
+                'server_id' => $service->server_id,
+                'compute_instance_id' => $instance?->id,
+                'vmid' => $instance?->vmid,
+                'target_type' => 'game_service',
+                'target_id' => (string) $service->id,
+            ];
+
+            $this->audit->record('service.terminate', $auditAttributes, after: ['shared' => true]);
+
+            // compute_instance bleibt bewusst verknüpft: das terminierte Game
+            // bleibt so seiner Cloud zugeordnet (Historie). Ein Detach ist
+            // nicht nötig — die VM gehört dem Kunden und existiert weiter.
+            $service->update(['status' => GameService::STATUS_TERMINATED]);
+
+            return;
+        }
+
+        // CLOUD-FALL (ohne installierte Spiele) / DEDICATED: bisheriges
+        // Verhalten — VM, IP und Node werden vollständig entfernt.
         if ($service->server) {
             $this->serverDeletion->withForce()->handle($service->server);
         }
 
-        $node = $service->computeInstance?->node;
-        $instance = $service->computeInstance;
+        $node = $instance?->node;
 
         if ($instance) {
             // Only ever delete the VMID recorded on OUR compute instance —
@@ -258,6 +343,13 @@ class ServiceLifecycleService
         $service->update(['status' => GameService::STATUS_TERMINATED]);
     }
 
+    /**
+     * Resize eines Shared-Games ist auf VM-Ebene bewusst nicht sinnvoll: das
+     * Game teilt sich die Ressourcen der Cloud-VM mit allen anderen Games des
+     * Kunden. Ein Aufruf läuft daher unverändert durch die bestehende Logik
+     * (dedizierte VMs und Clouds) — bei Shared-Games wirkt er sich auf die
+     * geteilte VM aus, was im Kundenkontext nicht angeboten wird.
+     */
     public function resize(GameService $service, int $cpu, int $memory, int $disk): void
     {
         $instance = $service->computeInstance;
@@ -328,6 +420,49 @@ class ServiceLifecycleService
             'before' => $before,
             'after' => ['cpu' => $cpu, 'memory' => $memory, 'disk' => $disk],
         ]);
+    }
+
+    /**
+     * Ob der Service ein "Shared"-Game ist, das auf der Cloud-VM des Kunden
+     * läuft (statt eine eigene dedizierte VM zu besitzen).
+     *
+     * Primär über das Profil erkennbar (infrastructure_type = "shared"). Fehlt
+     * das Profil (Legacy-/Anomalie-Daten), gilt die pragmatische Regel: eine
+     * dedizierte VM trägt genau einen GameService — hängen an der Compute-
+     * Instanz weitere (der Service teilt sich die VM, z. B. mit dem Cloud-
+     * Owner), handelt es sich um ein Shared-Game auf einer gemeinsamen Cloud.
+     */
+    protected function isSharedGame(GameService $service): bool
+    {
+        $type = $service->profile?->infrastructure_type;
+
+        if ($type !== null) {
+            return $type === ResourceProfile::INFRA_SHARED;
+        }
+
+        if ($service->compute_instance_id === null) {
+            return false;
+        }
+
+        return GameService::query()
+            ->where('compute_instance_id', $service->compute_instance_id)
+            ->where('id', '!=', $service->id)
+            ->where('status', '!=', GameService::STATUS_TERMINATED)
+            ->exists();
+    }
+
+    /**
+     * Anzahl der Game-Services mit eigenem, (noch) nicht terminiertem
+     * Game-Server auf einer Compute-Instanz.
+     */
+    protected function countInstalledGames(int $instanceId, int $excludeServiceId = 0): int
+    {
+        return GameService::query()
+            ->where('compute_instance_id', $instanceId)
+            ->where('id', '!=', $excludeServiceId)
+            ->whereNotNull('server_id')
+            ->where('status', '!=', GameService::STATUS_TERMINATED)
+            ->count();
     }
 
     protected function provider(ComputeInstance $instance): \Pterodactyl\Contracts\Infrastructure\InfrastructureProviderInterface

@@ -46,6 +46,23 @@ Route::post('/hoston/order', [Client\HostOnOrderController::class, 'order']);
 Route::get('/hoston/services', [Client\HostOnServiceController::class, 'index'])->name('api:client.hoston.services');
 Route::get('/hoston/services/{service}', [Client\HostOnServiceController::class, 'show'])->name('api:client.hoston.services.show');
 
+/*
+|--------------------------------------------------------------------------
+| Host-On Games "My Services" — Lifecycle Actions
+|--------------------------------------------------------------------------
+|
+| Endpoint: /api/client/hoston/services/{service}/{delete|suspend|unsuspend}
+|
+| Customer self-service lifecycle actions on their own game services. All
+| actions are asynchronous: the endpoint dispatches the lifecycle job and
+| returns 202; the outcome shows up in the service status. Suspend/unsuspend
+| is deliberately NOT exposed as a dashboard button (billing feature).
+|
+*/
+Route::post('/hoston/services/{service}/delete', [Client\HostOnServiceActionController::class, 'delete'])->name('api:client.hoston.services.delete');
+Route::post('/hoston/services/{service}/suspend', [Client\HostOnServiceActionController::class, 'suspend'])->name('api:client.hoston.services.suspend');
+Route::post('/hoston/services/{service}/unsuspend', [Client\HostOnServiceActionController::class, 'unsuspend'])->name('api:client.hoston.services.unsuspend');
+
 Route::prefix('/account')->middleware(AccountSubject::class)->group(function () {
     Route::prefix('/')->withoutMiddleware(RequireTwoFactorAuthentication::class)->group(function () {
         Route::get('/', [Client\AccountController::class, 'index'])->name('api:client.account');

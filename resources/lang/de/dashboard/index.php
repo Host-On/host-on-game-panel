@@ -32,6 +32,11 @@ return [
         'order_another' => 'Weiteres Spiel bestellen',
         'open_server' => 'Server öffnen →',
         'vm_status' => 'VM {{status}}',
+        'delete_game' => 'Spiel löschen',
+        'delete_game_confirm' => 'Diesen Gameserver entfernen? Die Spieldaten werden gelöscht.',
+        'delete_cloud' => 'Cloud löschen',
+        'delete_cloud_confirm' => 'Die Game-Cloud-VM löschen? Das kann nicht rückgängig gemacht werden.',
+        'delete_cloud_blocked' => 'Zuerst die installierten Spiele entfernen',
     ],
 
     // Hinweis oberhalb der Serverliste (ProvisioningNotice).
