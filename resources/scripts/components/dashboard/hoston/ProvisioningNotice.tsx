@@ -2,6 +2,7 @@ import React from 'react';
 import useSWR from 'swr';
 import { Link } from 'react-router-dom';
 import tw from 'twin.macro';
+import { useTranslation } from 'react-i18next';
 import { HostOnService } from '@/api/hoston/types';
 import getServices from '@/api/hoston/getServices';
 import { ACTIVE_JOB_STATUSES, ACTIVE_PROVISIONING_STATUSES } from '@/api/hoston/status';
@@ -12,6 +13,7 @@ import { ACTIVE_JOB_STATUSES, ACTIVE_PROVISIONING_STATUSES } from '@/api/hoston/
  * Links to the "My Services" page for details.
  */
 export default () => {
+    const { t } = useTranslation('dashboard');
     const { data: services } = useSWR<HostOnService[]>('/api/client/hoston/services', getServices, {
         refreshInterval: 15000,
     });
@@ -32,19 +34,15 @@ export default () => {
     }
 
     const parts = [
-        provisioning.length > 0
-            ? `${provisioning.length} ${provisioning.length === 1 ? 'service is' : 'services are'} being provisioned`
-            : null,
-        failed.length > 0
-            ? `${failed.length} ${failed.length === 1 ? 'service' : 'services'} failed to provision`
-            : null,
+        provisioning.length > 0 ? t('notice.provisioning', { count: provisioning.length }) : null,
+        failed.length > 0 ? t('notice.failed', { count: failed.length }) : null,
     ].filter(Boolean);
 
     return (
         <div css={tw`mb-4 flex items-center justify-between bg-neutral-800 border border-neutral-700 rounded-lg px-4 py-3`}>
             <p css={tw`text-sm text-neutral-300 mr-4`}>{parts.join(' · ')}.</p>
             <Link to={'/services'} css={tw`text-sm text-cyan-400 hover:text-cyan-300 no-underline whitespace-nowrap`}>
-                My Services →
+                {t('notice.view_services')}
             </Link>
         </div>
     );

@@ -1,0 +1,33 @@
+<?php
+
+return [
+    'permissions' => [
+        'websocket_*' => 'Gewährt Zugriff auf den WebSocket dieses Servers.',
+        'control_console' => 'Ermöglicht es dem Benutzer, Daten an die Serverkonsole zu senden.',
+        'control_start' => 'Ermöglicht es dem Benutzer, die Serverinstanz zu starten.',
+        'control_stop' => 'Ermöglicht es dem Benutzer, die Serverinstanz zu stoppen.',
+        'control_restart' => 'Ermöglicht es dem Benutzer, die Serverinstanz neu zu starten.',
+        'control_kill' => 'Ermöglicht es dem Benutzer, die Serverinstanz zwangsweise zu beenden.',
+        'user_create' => 'Ermöglicht es dem Benutzer, neue Benutzerkonten für den Server zu erstellen.',
+        'user_read' => 'Ermöglicht es dem Benutzer, die mit diesem Server verbundenen Benutzer anzuzeigen.',
+        'user_update' => 'Ermöglicht es dem Benutzer, andere mit diesem Server verbundene Benutzer zu ändern.',
+        'user_delete' => 'Ermöglicht es dem Benutzer, andere mit diesem Server verbundene Benutzer zu löschen.',
+        'file_create' => 'Ermöglicht es dem Benutzer, neue Dateien und Verzeichnisse zu erstellen.',
+        'file_read' => 'Ermöglicht es dem Benutzer, Dateien und Ordner dieser Serverinstanz sowie deren Inhalt anzuzeigen.',
+        'file_update' => 'Ermöglicht es dem Benutzer, Dateien und Ordner des Servers zu bearbeiten.',
+        'file_delete' => 'Ermöglicht es dem Benutzer, Dateien und Verzeichnisse zu löschen.',
+        'file_archive' => 'Ermöglicht es dem Benutzer, Archivdateien zu erstellen und vorhandene Archive zu entpacken.',
+        'file_sftp' => 'Ermöglicht es dem Benutzer, die obigen Dateiaktionen über einen SFTP-Client auszuführen.',
+        'allocation_read' => 'Gewährt Zugriff auf die Verwaltungsseiten der Server-Zuweisungen.',
+        'allocation_update' => 'Ermöglicht es dem Benutzer, Änderungen an den Zuweisungen des Servers vorzunehmen.',
+        'database_create' => 'Ermöglicht es dem Benutzer, eine neue Datenbank für den Server zu erstellen.',
+        'database_read' => 'Ermöglicht es dem Benutzer, die Datenbanken des Servers anzuzeigen.',
+        'database_update' => 'Ermöglicht es dem Benutzer, Änderungen an einer Datenbank vorzunehmen. Besitzt der Benutzer nicht zusätzlich die Berechtigung „Passwort anzeigen“, kann er das Passwort nicht ändern.',
+        'database_delete' => 'Ermöglicht es dem Benutzer, eine Datenbank zu löschen.',
+        'database_view_password' => 'Ermöglicht es dem Benutzer, das Passwort einer Datenbank anzuzeigen.',
+        'schedule_create' => 'Ermöglicht es dem Benutzer, einen neuen Zeitplan für den Server zu erstellen.',
+        'schedule_read' => 'Ermöglicht es dem Benutzer, die Zeitpläne des Servers anzuzeigen.',
+        'schedule_update' => 'Ermöglicht es dem Benutzer, einen bestehenden Zeitplan des Servers zu ändern.',
+        'schedule_delete' => 'Ermöglicht es dem Benutzer, einen Zeitplan des Servers zu löschen.',
+    ],
+];

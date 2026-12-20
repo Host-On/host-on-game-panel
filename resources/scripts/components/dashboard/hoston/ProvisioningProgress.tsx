@@ -1,5 +1,6 @@
 import React from 'react';
 import tw from 'twin.macro';
+import { useTranslation } from 'react-i18next';
 import { HostOnProvisioning } from '@/api/hoston/types';
 import { formatStep, stepProgress } from '@/api/hoston/status';
 
@@ -8,8 +9,10 @@ import { formatStep, stepProgress } from '@/api/hoston/status';
  * current step" line, e.g. "5/14 · Creating game server".
  */
 export default ({ provisioning, className }: { provisioning: HostOnProvisioning; className?: string }) => {
+    const { t } = useTranslation('dashboard');
     const { done, total } = stepProgress(provisioning);
     const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+    const step = provisioning.current_step;
 
     return (
         <div className={className} css={tw`text-xs text-neutral-400`}>
@@ -20,7 +23,8 @@ export default ({ provisioning, className }: { provisioning: HostOnProvisioning;
                 />
             </div>
             <p>
-                {total > 0 ? `${done}/${total}` : '…'} · {formatStep(provisioning.current_step)}
+                {total > 0 ? `${done}/${total}` : '…'} ·{' '}
+                {step ? t(`steps.${step}`, { defaultValue: formatStep(step) }) : t('steps.preparing')}
             </p>
         </div>
     );

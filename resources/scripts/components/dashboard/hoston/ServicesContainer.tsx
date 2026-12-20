@@ -2,20 +2,59 @@ import React, { useEffect } from 'react';
 import useSWR from 'swr';
 import { Link } from 'react-router-dom';
 import tw from 'twin.macro';
+import styled, { keyframes } from 'styled-components/macro';
+import { useTranslation } from 'react-i18next';
 import PageContentBlock from '@/components/elements/PageContentBlock';
-import Spinner from '@/components/elements/Spinner';
-import useFlash from '@/plugins/useFlash';
+import Translate from '@/components/elements/Translate';
 import { HostOnService } from '@/api/hoston/types';
 import getServices from '@/api/hoston/getServices';
 import { isProvisioningActive } from '@/api/hoston/status';
+import useFlash from '@/plugins/useFlash';
 import CloudCard from '@/components/dashboard/hoston/CloudCard';
 import GameCard from '@/components/dashboard/hoston/GameCard';
+
+const pulse = keyframes`
+    0%, 100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.35;
+    }
+`;
+
+const SkeletonCard = styled.div`
+    ${tw`bg-neutral-800 rounded-lg p-5 border border-neutral-700`};
+`;
+
+const SkeletonLine = styled.div<{ $width: string; $height: string }>`
+    ${tw`rounded bg-neutral-700/70 mb-4`};
+    width: ${(props) => props.$width};
+    height: ${(props) => props.$height};
+    animation: ${pulse} 1.8s ease-in-out infinite;
+`;
+
+const SkeletonServiceCards = () => (
+    <div css={tw`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6`}>
+        {[0, 1, 2].map((index) => (
+            <SkeletonCard key={index}>
+                <div css={tw`flex items-start justify-between mb-4`}>
+                    <SkeletonLine $width={'50%'} $height={'1.25rem'} css={tw`mb-0`} />
+                    <SkeletonLine $width={'4.5rem'} $height={'1.25rem'} css={tw`mb-0`} />
+                </div>
+                <SkeletonLine $width={'100%'} $height={'0.75rem'} />
+                <SkeletonLine $width={'85%'} $height={'0.75rem'} css={tw`mb-8`} />
+                <SkeletonLine $width={'40%'} $height={'0.75rem'} css={tw`mb-0`} />
+            </SkeletonCard>
+        ))}
+    </div>
+);
 
 /**
  * The "My Services" page: game clouds (with the games installed onto them) and
  * standalone game servers, including live provisioning progress.
  */
 export default () => {
+    const { t } = useTranslation('dashboard');
     const { clearFlashes, clearAndAddHttpError } = useFlash();
 
     const { data: services, error, revalidate } = useSWR<HostOnService[]>('/api/client/hoston/services', getServices);
@@ -40,7 +79,15 @@ export default () => {
     }, [error]);
 
     if (!services) {
-        return <Spinner centered />;
+        return (
+            <PageContentBlock title={t('services.title')} showFlashKey={'services'}>
+                <div css={tw`mb-8`}>
+                    <SkeletonLine $width={'40%'} $height={'2rem'} css={tw`mb-4`} />
+                    <SkeletonLine $width={'55%'} $height={'1rem'} css={tw`mb-0`} />
+                </div>
+                <SkeletonServiceCards />
+            </PageContentBlock>
+        );
     }
 
     const clouds = services.filter((service) => service.profile?.infrastructure_type === 'cloud');
@@ -56,23 +103,25 @@ export default () => {
     );
 
     return (
-        <PageContentBlock title={'My Services'} showFlashKey={'services'}>
+        <PageContentBlock title={t('services.title')} showFlashKey={'services'}>
             <div css={tw`mb-8`}>
-                <h1 css={tw`text-3xl font-header font-medium text-neutral-100`}>My Services</h1>
-                <p css={tw`text-neutral-400 mt-1`}>Your game clouds and game servers at a glance.</p>
+                <h1 css={tw`text-3xl font-header font-medium text-neutral-100`}>{t('services.title')}</h1>
+                <p css={tw`text-neutral-400 mt-1`}>{t('services.description')}</p>
             </div>
             {services.length === 0 && (
                 <p css={tw`text-center text-sm text-neutral-400`}>
-                    You don&apos;t have any services yet.{' '}
-                    <Link to={'/games'} css={tw`text-cyan-400 hover:text-cyan-300 no-underline`}>
-                        Order a game
-                    </Link>{' '}
-                    to get started.
+                    <Translate
+                        ns={'dashboard'}
+                        i18nKey={'services.empty'}
+                        components={[
+                            <Link to={'/games'} css={tw`text-cyan-400 hover:text-cyan-300 no-underline`} />,
+                        ]}
+                    />
                 </p>
             )}
             {clouds.length > 0 && (
                 <div css={tw`mb-10`}>
-                    <h2 css={tw`text-xl font-header font-medium text-neutral-200 mb-4`}>Game Clouds</h2>
+                    <h2 css={tw`text-xl font-header font-medium text-neutral-200 mb-4`}>{t('services.game_clouds')}</h2>
                     <div css={tw`grid grid-cols-1 md:grid-cols-2 gap-6`}>
                         {clouds.map((cloud) => (
                             <CloudCard
@@ -86,7 +135,7 @@ export default () => {
             )}
             {games.length > 0 && (
                 <div css={tw`mb-10`}>
-                    <h2 css={tw`text-xl font-header font-medium text-neutral-200 mb-4`}>Games</h2>
+                    <h2 css={tw`text-xl font-header font-medium text-neutral-200 mb-4`}>{t('services.games')}</h2>
                     <div css={tw`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6`}>
                         {games.map((service) => (
                             <GameCard key={service.id} service={service} />
@@ -96,7 +145,7 @@ export default () => {
             )}
             <div css={tw`text-center`}>
                 <Link to={'/games'} css={tw`text-neutral-500 hover:text-neutral-300 text-sm no-underline`}>
-                    Order another game
+                    {t('services.order_another')}
                 </Link>
             </div>
         </PageContentBlock>

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import useSWR from 'swr';
 import tw from 'twin.macro';
 import styled from 'styled-components/macro';
+import { useTranslation } from 'react-i18next';
 import { HostOnService, HostOnServiceDetail } from '@/api/hoston/types';
 import { formatStatus, isProvisioningRunning } from '@/api/hoston/status';
 import getService from '@/api/hoston/getService';
@@ -63,6 +64,7 @@ interface Props {
  * VM status) lazily from the detail endpoint.
  */
 export default ({ cloud, games, className }: Props) => {
+    const { t } = useTranslation('dashboard');
     const needsInfrastructure = cloud.server === null && cloud.status !== 'terminated';
     const { data: detail } = useSWR<HostOnServiceDetail | undefined>(
         needsInfrastructure ? `hoston-service-${cloud.id}` : null,
@@ -80,7 +82,11 @@ export default ({ cloud, games, className }: Props) => {
         cloud.profile ? `${cloud.profile.disk} GB NVMe` : null,
         cloud.location ? cloud.location.short.toUpperCase() : null,
         infrastructure?.public_ip,
-        infrastructure?.vm_status ? `VM ${formatStatus(infrastructure.vm_status)}` : null,
+        infrastructure?.vm_status
+            ? t('services.vm_status', {
+                  status: t(`status.${infrastructure.vm_status}`, { defaultValue: formatStatus(infrastructure.vm_status) }),
+              })
+            : null,
     ]
         .filter(Boolean)
         .join(' · ');
@@ -90,7 +96,7 @@ export default ({ cloud, games, className }: Props) => {
             <div css={tw`flex items-start justify-between mb-1`}>
                 <div css={tw`min-w-0 mr-3`}>
                     <p css={tw`text-lg font-header font-medium text-neutral-100 break-words`}>{cloud.name}</p>
-                    <p css={tw`text-xs text-cyan-300`}>Game Cloud</p>
+                    <p css={tw`text-xs text-cyan-300`}>{t('games.badge_cloud')}</p>
                 </div>
                 <div css={tw`flex items-center space-x-2 flex-none`}>
                     {provisioning !== null && running && <StatusBadge status={provisioning.status} />}
@@ -104,7 +110,7 @@ export default ({ cloud, games, className }: Props) => {
             <p css={tw`text-xs text-neutral-500 mt-2`}>{summary}</p>
             {cloud.server !== null && cloud.status === 'active' && (
                 <Link to={`/server/${cloud.server.identifier}`} css={tw`inline-block text-xs text-cyan-400 mt-2 no-underline`}>
-                    Open server →
+                    {t('services.open_server')}
                 </Link>
             )}
             {games.length > 0 && (

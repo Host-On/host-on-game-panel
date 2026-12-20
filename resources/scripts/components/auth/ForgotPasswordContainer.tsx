@@ -12,6 +12,7 @@ import tw from 'twin.macro';
 import Button from '@/components/elements/Button';
 import Reaptcha from 'reaptcha';
 import useFlash from '@/plugins/useFlash';
+import { useTranslation } from 'react-i18next';
 
 interface Values {
     email: string;
@@ -20,6 +21,7 @@ interface Values {
 export default () => {
     const ref = useRef<Reaptcha>(null);
     const [token, setToken] = useState('');
+    const { t } = useTranslation('auth');
 
     const { clearFlashes, addFlash } = useFlash();
     const { enabled: recaptchaEnabled, siteKey } = useStoreState((state) => state.settings.data!.recaptcha);
@@ -38,7 +40,7 @@ export default () => {
                 console.error(error);
 
                 setSubmitting(false);
-                addFlash({ type: 'error', title: 'Error', message: httpErrorToHuman(error) });
+                addFlash({ type: 'error', title: t('error'), message: httpErrorToHuman(error) });
             });
 
             return;
@@ -47,11 +49,11 @@ export default () => {
         requestPasswordResetEmail(email, token)
             .then((response) => {
                 resetForm();
-                addFlash({ type: 'success', title: 'Success', message: response });
+                addFlash({ type: 'success', title: t('success'), message: response });
             })
             .catch((error) => {
                 console.error(error);
-                addFlash({ type: 'error', title: 'Error', message: httpErrorToHuman(error) });
+                addFlash({ type: 'error', title: t('error'), message: httpErrorToHuman(error) });
             })
             .then(() => {
                 setToken('');
@@ -67,23 +69,25 @@ export default () => {
             initialValues={{ email: '' }}
             validationSchema={object().shape({
                 email: string()
-                    .email('A valid email address must be provided to continue.')
-                    .required('A valid email address must be provided to continue.'),
+                    .email(t('validation.email_required'))
+                    .required(t('validation.email_required')),
             })}
         >
             {({ isSubmitting, setSubmitting, submitForm }) => (
-                <LoginFormContainer title={'Request Password Reset'} subtitle={'We will email you a reset link'} css={tw`w-full flex`}>
+                <LoginFormContainer
+                    title={t('request_password_reset')}
+                    subtitle={t('request_password_reset_subtitle')}
+                    css={tw`w-full flex`}
+                >
                     <Field
-                        label={'Email'}
-                        description={
-                            'Enter your account email address to receive instructions on resetting your password.'
-                        }
+                        label={t('email')}
+                        description={t('forgot_password.label_help')}
                         name={'email'}
                         type={'email'}
                     />
                     <div css={tw`mt-6`}>
                         <Button type={'submit'} size={'xlarge'} disabled={isSubmitting} isLoading={isSubmitting}>
-                            Send Email
+                            {t('send_email')}
                         </Button>
                     </div>
                     {recaptchaEnabled && (
@@ -106,7 +110,7 @@ export default () => {
                             to={'/auth/login'}
                             css={tw`text-xs text-neutral-400 tracking-wide uppercase no-underline hover:text-neutral-200 transition-colors duration-150`}
                         >
-                            Return to Login
+                            {t('return_to_login')}
                         </Link>
                     </div>
                 </LoginFormContainer>

@@ -13,6 +13,7 @@ import AccountApiContainer from '@/components/dashboard/AccountApiContainer';
 import AccountSSHContainer from '@/components/dashboard/ssh/AccountSSHContainer';
 import ActivityLogContainer from '@/components/dashboard/activity/ActivityLogContainer';
 import ServerActivityLogContainer from '@/components/server/ServerActivityLogContainer';
+import Translate from '@/components/elements/Translate';
 
 // Each of the router files is already code split out appropriately — so
 // all of the items above will only be loaded in when that router is loaded.
@@ -26,7 +27,10 @@ interface RouteDefinition {
     path: string;
     // If undefined is passed this route is still rendered into the router itself
     // but no navigation link is displayed in the sub-navigation menu.
-    name: string | undefined;
+    //
+    // Tab names are i18n nodes ("dashboard.tabs.*" namespace keys) so the routers
+    // can render them unchanged; the EN text is passed as the fallback child.
+    name: React.ReactNode | undefined;
     component: React.ComponentType;
     exact?: boolean;
 }
@@ -42,27 +46,32 @@ interface Routes {
     server: ServerRouteDefinition[];
 }
 
+// Renders a translated tab name for the sub-navigation. The child is the EN
+// fallback, shown until (or if) the "dashboard" namespace is not loaded yet.
+const tab = (key: string, fallback: string) =>
+    React.createElement(Translate, { ns: 'dashboard', i18nKey: `tabs.${key}` }, fallback);
+
 export default {
     account: [
         {
             path: '/',
-            name: 'Account',
+            name: tab('account', 'Account'),
             component: AccountOverviewContainer,
             exact: true,
         },
         {
             path: '/api',
-            name: 'API Credentials',
+            name: tab('api_credentials', 'API Credentials'),
             component: AccountApiContainer,
         },
         {
             path: '/ssh',
-            name: 'SSH Keys',
+            name: tab('ssh_keys', 'SSH Keys'),
             component: AccountSSHContainer,
         },
         {
             path: '/activity',
-            name: 'Activity',
+            name: tab('activity', 'Activity'),
             component: ActivityLogContainer,
         },
     ],
@@ -70,14 +79,14 @@ export default {
         {
             path: '/',
             permission: null,
-            name: 'Console',
+            name: tab('console', 'Console'),
             component: ServerConsole,
             exact: true,
         },
         {
             path: '/files',
             permission: 'file.*',
-            name: 'Files',
+            name: tab('files', 'Files'),
             component: FileManagerContainer,
         },
         {
@@ -89,13 +98,13 @@ export default {
         {
             path: '/databases',
             permission: 'database.*',
-            name: 'Databases',
+            name: tab('databases', 'Databases'),
             component: DatabasesContainer,
         },
         {
             path: '/schedules',
             permission: 'schedule.*',
-            name: 'Schedules',
+            name: tab('schedules', 'Schedules'),
             component: ScheduleContainer,
         },
         {
@@ -107,37 +116,37 @@ export default {
         {
             path: '/users',
             permission: 'user.*',
-            name: 'Users',
+            name: tab('users', 'Users'),
             component: UsersContainer,
         },
         {
             path: '/backups',
             permission: 'backup.*',
-            name: 'Backups',
+            name: tab('backups', 'Backups'),
             component: BackupContainer,
         },
         {
             path: '/network',
             permission: 'allocation.*',
-            name: 'Network',
+            name: tab('network', 'Network'),
             component: NetworkContainer,
         },
         {
             path: '/startup',
             permission: 'startup.*',
-            name: 'Startup',
+            name: tab('startup', 'Startup'),
             component: StartupContainer,
         },
         {
             path: '/settings',
             permission: ['settings.*', 'file.sftp'],
-            name: 'Settings',
+            name: tab('settings', 'Settings'),
             component: SettingsContainer,
         },
         {
             path: '/activity',
             permission: 'activity.*',
-            name: 'Activity',
+            name: tab('activity', 'Activity'),
             component: ServerActivityLogContainer,
         },
     ],

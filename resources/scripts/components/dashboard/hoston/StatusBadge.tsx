@@ -1,6 +1,7 @@
 import React from 'react';
 import tw, { TwStyle } from 'twin.macro';
 import styled from 'styled-components/macro';
+import { useTranslation } from 'react-i18next';
 import { formatStatus } from '@/api/hoston/status';
 
 const colorFor = (status: string): TwStyle => {
@@ -27,10 +28,15 @@ const Badge = styled.span<{ $status: string }>`
 `;
 
 /**
- * A colored status badge; unknown statuses render as the default cyan style.
+ * A colored status badge; unknown statuses render as the default cyan style and
+ * fall back to their capitalized machine name for the label.
  */
-export default ({ status, className }: { status: string; className?: string }) => (
-    <Badge $status={status} className={className}>
-        {formatStatus(status)}
-    </Badge>
-);
+export default ({ status, className }: { status: string; className?: string }) => {
+    const { t } = useTranslation('dashboard');
+
+    return (
+        <Badge $status={status} className={className}>
+            {t(`status.${status}`, { defaultValue: formatStatus(status) })}
+        </Badge>
+    );
+};

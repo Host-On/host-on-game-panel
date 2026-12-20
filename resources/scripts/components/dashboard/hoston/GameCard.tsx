@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import tw from 'twin.macro';
 import styled from 'styled-components/macro';
+import { useTranslation } from 'react-i18next';
 import { HostOnService } from '@/api/hoston/types';
 import { isProvisioningRunning } from '@/api/hoston/status';
 import StatusBadge from '@/components/dashboard/hoston/StatusBadge';
@@ -29,6 +30,7 @@ const profileText = (service: HostOnService): string => {
  * with a game server link to the server console.
  */
 export default ({ service, className }: { service: HostOnService; className?: string }) => {
+    const { t } = useTranslation('dashboard');
     const provisioning = service.provisioning;
     const running = provisioning !== null && isProvisioningRunning(provisioning);
     const server = service.server;
@@ -49,9 +51,7 @@ export default ({ service, className }: { service: HostOnService; className?: st
             {provisioning !== null && running && <ProvisioningProgress provisioning={provisioning} />}
             <p css={tw`text-xs text-neutral-500 mt-3`}>{profileText(service)}</p>
             {linked && (
-                <p css={tw`text-xs text-cyan-400 mt-2`}>
-                    Open server →
-                </p>
+                <p css={tw`text-xs text-cyan-400 mt-2`}>{t('services.open_server')}</p>
             )}
         </>
     );

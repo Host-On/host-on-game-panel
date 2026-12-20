@@ -10,12 +10,14 @@ import { usePersistedState } from '@/plugins/usePersistedState';
 import Switch from '@/components/elements/Switch';
 import tw from 'twin.macro';
 import useSWR from 'swr';
+import { useTranslation } from 'react-i18next';
 import { PaginatedResult } from '@/api/http';
 import Pagination from '@/components/elements/Pagination';
 import { useLocation } from 'react-router-dom';
 import ProvisioningNotice from '@/components/dashboard/hoston/ProvisioningNotice';
 
 export default () => {
+    const { t } = useTranslation('dashboard');
     const { search } = useLocation();
     const defaultPage = Number(new URLSearchParams(search).get('page') || '1');
 
@@ -54,13 +56,13 @@ export default () => {
     }, [error]);
 
     return (
-        <PageContentBlock title={'Dashboard'} showFlashKey={'dashboard'}>
+        <PageContentBlock title={t('servers.title')} showFlashKey={'dashboard'}>
             {/* Provisioning in progress / failed game services notice. */}
             <ProvisioningNotice />
             {rootAdmin && (
                 <div css={tw`mb-2 flex justify-end items-center`}>
                     <p css={tw`uppercase text-xs text-neutral-400 mr-2`}>
-                        {showOnlyAdmin ? "Showing others' servers" : 'Showing your servers'}
+                        {showOnlyAdmin ? t('servers.showing_others_servers') : t('servers.showing_your_servers')}
                     </p>
                     <Switch
                         name={'show_all_servers'}
@@ -80,9 +82,7 @@ export default () => {
                             ))
                         ) : (
                             <p css={tw`text-center text-sm text-neutral-400`}>
-                                {showOnlyAdmin
-                                    ? 'There are no other servers to display.'
-                                    : 'There are no servers associated with your account.'}
+                                {showOnlyAdmin ? t('servers.empty_others') : t('servers.empty_own')}
                             </p>
                         )
                     }
