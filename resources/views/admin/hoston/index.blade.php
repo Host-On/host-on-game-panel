@@ -56,6 +56,9 @@
             <div class="info-box-content">
                 <span class="info-box-text">Provisioning</span>
                 <span class="info-box-number">{{ $provisioning }}</span>
+                @if ($awaitingBootstrap > 0)
+                    <span class="info-box-text">{{ $awaitingBootstrap }} awaiting bootstrap</span>
+                @endif
             </div>
         </div>
     </div>
@@ -65,6 +68,28 @@
             <div class="info-box-content">
                 <span class="info-box-text">Failed</span>
                 <span class="info-box-number">{{ $failed }}</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-xs-12">
+        <div class="box {{ $errorClusters > 0 ? 'box-danger' : 'box-default' }}">
+            <div class="box-header with-border">
+                <h3 class="box-title">Cluster Health</h3>
+            </div>
+            <div class="box-body">
+                @if ($clusterCount === 0)
+                    <span class="label label-default">Unknown — no clusters configured</span>
+                @else
+                    <span class="label label-success">{{ $healthyClusters }} healthy</span>
+                    <span class="label {{ $errorClusters > 0 ? 'label-danger' : 'label-default' }}">{{ $errorClusters }} error</span>
+                    @php $unknownClusters = max(0, $clusterCount - $healthyClusters - $errorClusters); @endphp
+                    @if ($unknownClusters > 0)
+                        <span class="label label-default">{{ $unknownClusters }} unknown</span>
+                    @endif
+                @endif
             </div>
         </div>
     </div>

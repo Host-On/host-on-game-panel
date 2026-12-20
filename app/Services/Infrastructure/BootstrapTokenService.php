@@ -3,9 +3,11 @@
 namespace Pterodactyl\Services\Infrastructure;
 
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Log;
 use Pterodactyl\Models\BootstrapToken;
 use Pterodactyl\Models\ComputeInstance;
 use Pterodactyl\Models\ProvisioningJob;
+use Pterodactyl\Exceptions\Infrastructure\InfrastructureException;
 
 /**
  * Issues and validates one-time, expiring bootstrap tokens used to securely
@@ -41,7 +43,7 @@ class BootstrapTokenService
      * Validate a bootstrap token and mark it as used. Returns the associated
      * provisioning job when valid.
      *
-     * @throws \Pterodactyl\Exceptions\Infrastructure\InfrastructureException
+     * @throws InfrastructureException
      */
     public function consume(string $plain): ProvisioningJob
     {
@@ -50,11 +52,18 @@ class BootstrapTokenService
         $token = BootstrapToken::query()->where('token_hash', $hash)->first();
 
         if (!$token || !$token->isUsable()) {
-            throw new \Pterodactyl\Exceptions\Infrastructure\InfrastructureException('Invalid, expired or already used bootstrap token.');
+            // Invalid, expired, used or revoked token — could be a brute-force
+            // attempt against the bootstrap endpoint, so log it (never the
+            // token itself, only metadata).
+            Log::warning('Bootstrap token rejected — possible brute-force attempt?', [
+                'ip' => request()?->ip(),
+            ]);
+
+            throw new InfrastructureException('Invalid, expired or already used bootstrap token.');
         }
 
         if (!$token->job) {
-            throw new \Pterodactyl\Exceptions\Infrastructure\InfrastructureException('Bootstrap token is not associated with a provisioning job.');
+            throw new InfrastructureException('Bootstrap token is not associated with a provisioning job.');
         }
 
         $token->update(['used_at' => now()]);
@@ -68,5 +77,18 @@ class BootstrapTokenService
     public function revoke(string $plain): void
     {
         BootstrapToken::query()->where('token_hash', hash('sha256', $plain))->update(['revoked' => true]);
+    }
+
+    /**
+     * Revoke every bootstrap token issued for a provisioning job (e.g. when
+     * a job is reaped or retried). Already used tokens are left untouched —
+     * revoking them is irrelevant for security, but keep the write minimal.
+     */
+    public function revokeForJob(int $jobId): void
+    {
+        BootstrapToken::query()
+            ->where('provisioning_job_id', $jobId)
+            ->where('revoked', false)
+            ->update(['revoked' => true]);
     }
 }

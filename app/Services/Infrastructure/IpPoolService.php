@@ -3,6 +3,7 @@
 namespace Pterodactyl\Services\Infrastructure;
 
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use Pterodactyl\Models\ComputeInstance;
 use Pterodactyl\Models\InfrastructureIpPool;
 use Pterodactyl\Models\InfrastructureIpAllocation;
@@ -83,30 +84,36 @@ class IpPoolService
      * Allocate the first available address from a pool, optionally assigning
      * it to a compute instance.
      *
+     * Runs inside an explicit database transaction: lockForUpdate() only
+     * takes a real row lock within a transaction, without one two parallel
+     * workers could select-and-update the SAME address (race).
+     *
      * @throws InfrastructureException
      */
     public function allocate(InfrastructureIpPool $pool, ?ComputeInstance $instance = null): InfrastructureIpAllocation
     {
-        /** @var InfrastructureIpAllocation|null $allocation */
-        $allocation = InfrastructureIpAllocation::query()
-            ->where('ip_pool_id', $pool->id)
-            ->where('status', InfrastructureIpAllocation::STATUS_AVAILABLE)
-            ->orderBy('id')
-            ->lockForUpdate()
-            ->first();
+        return DB::transaction(function () use ($pool, $instance) {
+            /** @var InfrastructureIpAllocation|null $allocation */
+            $allocation = InfrastructureIpAllocation::query()
+                ->where('ip_pool_id', $pool->id)
+                ->where('status', InfrastructureIpAllocation::STATUS_AVAILABLE)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->first();
 
-        if (!$allocation) {
-            throw new InfrastructureException(sprintf('No free public IP addresses are available in pool "%s". Release addresses or add a new pool.', $pool->name));
-        }
+            if (!$allocation) {
+                throw new InfrastructureException(sprintf('No free public IP addresses are available in pool "%s". Release addresses or add a new pool.', $pool->name));
+            }
 
-        $allocation->update([
-            'status' => InfrastructureIpAllocation::STATUS_ALLOCATED,
-            'compute_instance_id' => $instance?->id,
-            'allocated_at' => now(),
-            'released_at' => null,
-        ]);
+            $allocation->update([
+                'status' => InfrastructureIpAllocation::STATUS_ALLOCATED,
+                'compute_instance_id' => $instance?->id,
+                'allocated_at' => now(),
+                'released_at' => null,
+            ]);
 
-        return $allocation;
+            return $allocation;
+        });
     }
 
     /**

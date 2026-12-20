@@ -2,12 +2,15 @@
 
 namespace Pterodactyl\Http\Controllers\Api\Application\HostOn;
 
-use Pterodactyl\Models\GameService;
 use Illuminate\Http\JsonResponse;
+use Pterodactyl\Models\GameService;
+use Pterodactyl\Jobs\ProcessLifecycleAction;
 use Pterodactyl\Jobs\ProcessProvisioningJob;
-use Pterodactyl\Http\Controllers\Api\Application\ApplicationApiController;
+use Illuminate\Validation\ValidationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Pterodactyl\Exceptions\Infrastructure\InfrastructureException;
 use Pterodactyl\Services\Infrastructure\Provisioning\ProvisioningService;
-use Pterodactyl\Services\Infrastructure\Provisioning\ServiceLifecycleService;
+use Pterodactyl\Http\Controllers\Api\Application\ApplicationApiController;
 
 /**
  * External provisioning API used by the Host-On.Games shop/billing system.
@@ -15,13 +18,16 @@ use Pterodactyl\Services\Infrastructure\Provisioning\ServiceLifecycleService;
  * This is a clean, high-level API: the billing system triggers provisioning
  * by product slug + location and never talks to Proxmox directly.
  *
+ * Lifecycle operations (suspend / unsuspend / resize / destroy) are executed
+ * asynchronously via ProcessLifecycleAction on the "standard" queue and are
+ * therefore answered immediately with HTTP 202.
+ *
  * Endpoint: /api/application/hoston/services
  */
 class ServiceController extends ApplicationApiController
 {
     public function __construct(
         protected ProvisioningService $provisioning,
-        protected ServiceLifecycleService $lifecycle,
     ) {
         parent::__construct();
     }
@@ -66,7 +72,26 @@ class ServiceController extends ApplicationApiController
             'configuration' => 'nullable|array',
         ]);
 
-        $job = $this->provisioning->create($data);
+        try {
+            $job = $this->provisioning->create($data);
+        } catch (InfrastructureException $exception) {
+            // Strukturierter Fehler für das Billing-System: die
+            // Infrastruktur kann aktuell nicht bedient werden.
+            return new JsonResponse([
+                'error' => [
+                    'code' => 'infrastructure_unavailable',
+                    'message' => $exception->getMessage(),
+                ],
+            ], 502);
+        } catch (ModelNotFoundException) {
+            // Unbekanntes Produkt (Slug nicht gefunden) → strukturiertes 404.
+            return new JsonResponse([
+                'error' => [
+                    'code' => 'not_found',
+                    'message' => 'The requested product does not exist.',
+                ],
+            ], 404);
+        }
 
         ProcessProvisioningJob::dispatch($job->id);
 
@@ -103,16 +128,16 @@ class ServiceController extends ApplicationApiController
 
     public function suspend(GameService $service): JsonResponse
     {
-        $this->lifecycle->suspend($service);
+        ProcessLifecycleAction::dispatch($service->id, ProcessLifecycleAction::ACTION_SUSPEND);
 
-        return new JsonResponse(['status' => $service->status]);
+        return new JsonResponse(['status' => 'accepted', 'action' => 'suspend'], 202);
     }
 
     public function unsuspend(GameService $service): JsonResponse
     {
-        $this->lifecycle->unsuspend($service);
+        ProcessLifecycleAction::dispatch($service->id, ProcessLifecycleAction::ACTION_UNSUSPEND);
 
-        return new JsonResponse(['status' => $service->status]);
+        return new JsonResponse(['status' => 'accepted', 'action' => 'unsuspend'], 202);
     }
 
     public function resize(GameService $service): JsonResponse
@@ -123,15 +148,28 @@ class ServiceController extends ApplicationApiController
             'disk' => 'required|integer|min:1',
         ]);
 
-        $this->lifecycle->resize($service, $data['cpu'], $data['memory'], $data['disk']);
+        // Disk-Shrinking synchron ablehnen (422, Laravel-Standard), bevor der
+        // Job dispatchiert wird — der Provider würde die Verkleinerung erst
+        // asynchron bemerken und der Service würde dann als "failed"
+        // enden. Der Service prüft denselben Fall ein zweites Mal
+        // (Defense-in-Depth, falls der DB-Wert veraltet ist).
+        if ($service->computeInstance && $data['disk'] < $service->computeInstance->disk) {
+            throw ValidationException::withMessages(['disk' => ['Disk shrinking is not supported.']]);
+        }
 
-        return new JsonResponse(['status' => $service->status]);
+        ProcessLifecycleAction::dispatch($service->id, ProcessLifecycleAction::ACTION_RESIZE, [
+            'cpu' => (int) $data['cpu'],
+            'memory' => (int) $data['memory'],
+            'disk' => (int) $data['disk'],
+        ]);
+
+        return new JsonResponse(['status' => 'accepted', 'action' => 'resize'], 202);
     }
 
     public function destroy(GameService $service): JsonResponse
     {
-        $this->lifecycle->terminate($service);
+        ProcessLifecycleAction::dispatch($service->id, ProcessLifecycleAction::ACTION_TERMINATE);
 
-        return new JsonResponse(['status' => $service->status]);
+        return new JsonResponse(['status' => 'accepted', 'action' => 'terminate'], 202);
     }
 }

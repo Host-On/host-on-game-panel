@@ -134,9 +134,12 @@ class HostOnDemoSeeder extends Seeder
                 ]
             );
 
-            // Host-On settings are idempotently applied even for pre-existing demo hosts.
+            // Host-On settings are idempotently applied even for pre-existing
+            // demo hosts (including the location, which may have been
+            // re-created with a new ID by a test wipe).
             $host->update([
                 'status' => 'online',
+                'location_id' => $location->id,
                 'placement_weight' => $data['weight'] ?? 100,
                 'reserved_memory' => $data['reserved_mem'] ?? 0,
                 'reserved_disk' => $data['reserved_disk'] ?? 0,
@@ -160,7 +163,7 @@ class HostOnDemoSeeder extends Seeder
             ]
         );
 
-        $maintenance->update(['status' => 'online', 'placement_weight' => 100]);
+        $maintenance->update(['status' => 'online', 'placement_weight' => 100, 'location_id' => $location->id]);
 
         // A second cluster to demonstrate multiple Proxmox connections.
         $this->seedSecondCluster($location);
@@ -193,6 +196,9 @@ class HostOnDemoSeeder extends Seeder
         );
 
         // Release the addresses in the pool so they can be allocated to VMs.
+        // The location is refreshed first: it can change when tests wipe and
+        // re-create the location rows.
+        $pool->update(['location_id' => $location->id, 'enabled' => true]);
         app(\Pterodactyl\Services\Infrastructure\IpPoolService::class)->sync($pool);
 
         return $template;
@@ -239,6 +245,17 @@ class HostOnDemoSeeder extends Seeder
                     'sort_order' => array_search($slug, array_keys($entries), true),
                 ]
             );
+
+            // Refresh the egg mapping for pre-existing entries: eggs can be
+            // re-created with new IDs when a test suite wipes the database,
+            // which would otherwise leave the catalog pointing at nothing.
+            if ($egg) {
+                $catalog[$slug]->update([
+                    'nest_id' => $egg->nest_id,
+                    'egg_id' => $egg->id,
+                    'default_image' => (string) array_values($egg->docker_images ?? [])[0],
+                ]);
+            }
         }
 
         // Farming Simulator 25 — Windows-only title running via Wine/Proton on a
@@ -517,7 +534,7 @@ class HostOnDemoSeeder extends Seeder
             'maintenance_mode' => false,
         ]);
 
-        InfrastructureHost::query()->firstOrCreate(
+        $host = InfrastructureHost::query()->firstOrCreate(
             ['cluster_id' => $cluster->id, 'name' => 'test-pve01'],
             [
                 'uuid' => (string) Str::uuid(),
@@ -534,5 +551,8 @@ class HostOnDemoSeeder extends Seeder
                 'maintenance_mode' => false,
             ]
         );
+
+        // Keep the location idempotent for pre-existing hosts.
+        $host->update(['location_id' => $location->id, 'status' => 'online']);
     }
 }

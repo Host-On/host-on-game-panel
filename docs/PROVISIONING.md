@@ -72,6 +72,30 @@ without destroying any infrastructure:
 Administrators (or the API) can re-queue a failed job. The job transitions back
 to `pending` and `ProcessProvisioningJob` continues from the correct step.
 
+## Queue workers
+
+Both provisioning and lifecycle jobs run on the `standard` queue:
+
+- `ProcessProvisioningJob` — executes the provisioning state machine.
+- `ProcessLifecycleAction` — executes Billing-API lifecycle actions
+  (`suspend`, `unsuspend`, `resize`, `terminate`) asynchronously.
+
+Both set their queue explicitly (`onQueue('standard')` in the constructor), so
+the default worker (`php artisan queue:work`) picks them up.
+
+Because provisioning jobs are long-running (VM clone, Wings bootstrap can
+take several minutes each), they can block lifecycle actions (suspend,
+terminate) scheduled behind them on the same queue. In that case an additional
+worker for a dedicated `provisioning` queue is recommended:
+
+```bash
+php artisan queue:work --queue=provisioning
+```
+
+Provisioning jobs would then have to be dispatched to that queue instead of
+`standard`; lifecycle jobs stay on `standard` and are served without waiting
+for provisioning.
+
 ## Rollback
 
 For an unrecoverable failure, resources are cleaned in reverse order:

@@ -4,6 +4,7 @@ namespace Pterodactyl\Services\Infrastructure;
 
 use Pterodactyl\Models\InfrastructureCluster;
 use Illuminate\Contracts\Encryption\Encrypter;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Pterodactyl\Services\Infrastructure\Proxmox\ProxmoxClient;
 use Pterodactyl\Exceptions\Infrastructure\InfrastructureException;
 use Pterodactyl\Services\Infrastructure\Fake\FakeInfrastructureProvider;
@@ -42,9 +43,19 @@ class InfrastructureProviderManager
             throw new InfrastructureException('This Proxmox cluster is missing connection details (API URL or token user).');
         }
 
-        $token = null;
-        if (!empty($cluster->auth_token)) {
-            $token = $this->encrypter->decrypt($cluster->auth_token);
+        // Validate the URL up front so administrators get a clear message
+        // instead of an obscure Guzzle error on the first request.
+        $this->assertValidApiUrl($cluster->api_url);
+
+        try {
+            $token = null;
+            if (!empty($cluster->auth_token)) {
+                $token = $this->encrypter->decrypt($cluster->auth_token);
+            }
+        } catch (DecryptException) {
+            // Corrupted ciphertext (e.g. APP_KEY rotated) — surface an
+            // actionable message instead of a cryptic decrypt failure.
+            throw new InfrastructureException('The stored API token could not be decrypted; re-enter the token in the cluster settings.');
         }
 
         if (empty($token)) {
@@ -61,5 +72,24 @@ class InfrastructureProviderManager
         );
 
         return new ProxmoxInfrastructureProvider($client);
+    }
+
+    /**
+     * Ensure the API URL is a usable absolute URL (scheme + host) so that
+     * misconfigured clusters fail fast with an actionable message.
+     *
+     * @throws InfrastructureException
+     */
+    protected function assertValidApiUrl(string $apiUrl): void
+    {
+        $parts = parse_url(trim($apiUrl));
+
+        if ($parts === false || empty($parts['scheme']) || empty($parts['host'])) {
+            throw new InfrastructureException('The cluster API URL must be a full URL including scheme and host, e.g. https://pve.example.com:8006.');
+        }
+
+        if (!in_array(strtolower($parts['scheme']), ['http', 'https'], true)) {
+            throw new InfrastructureException('The cluster API URL scheme must be http or https.');
+        }
     }
 }

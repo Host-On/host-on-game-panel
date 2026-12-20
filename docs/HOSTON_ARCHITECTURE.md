@@ -155,6 +155,37 @@ host. Hosts in maintenance mode or with insufficient capacity are excluded.
 - `GET|POST /api/client/hoston/...` — customer catalog + ordering.
 - `POST /api/hoston/bootstrap` — VM bootstrap callback (one-time token auth).
 
+## Security
+
+Infrastructure security measures and their trust model:
+
+- **Credentials**: Proxmox API tokens and game license keys are encrypted at
+  rest and only decrypted in memory for the brief moment they are used. They
+  never appear in logs, APIs or the frontend.
+- **TLS**: certificate chain verification is enabled by default. If a cluster
+  uses self-signed certificates, an administrator may instead pin the
+  certificate fingerprint (`tls_fingerprint`): `ProxmoxClient` verifies the
+  peer certificate against the pinned value *before the first request*
+  (`FingerprintVerifier`) and fails closed on mismatch. The residual risk of
+  this pattern (the pre-flight connection itself is not chain-verified) is
+  documented in `docs/PROXMOX.md`. Disabling TLS verification without a
+  fingerprint logs a warning and must remain a development-only setup.
+- **Concurrent allocation**: scarce resources are handed out inside explicit
+  database transactions — `IpPoolService::allocate()` and
+  `GameLicenseService::allocate()` wrap their `lockForUpdate()` select-then-
+  update in `DB::transaction()` so parallel workers can never grab the same
+  IP address or license key.
+- **Bootstrap tokens** are one-time, expiring, hashed at rest and scoped to a
+  single provisioning job; they never grant administrative access. Invalid
+  callback attempts are logged (with source IP) as possible brute-force, and
+  `BootstrapTokenService::revokeForJob()` can revoke every token of a job
+  (used by reap/retry flows).
+- **Audit trail**: every infrastructure operation is recorded in
+  `infrastructure_audit_logs` with actor, targets and before/after state.
+  The audit never breaks the operation it wraps: on insert failure the loss
+  is logged structurally (`Log::error` with operation and attribute keys),
+  not swallowed silently.
+
 ## See also
 
 - `docs/PROXMOX.md` — Proxmox VE provider details.

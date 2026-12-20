@@ -20,6 +20,9 @@ class HostSyncService
     /**
      * Sync the nodes reported by a cluster into infrastructure_hosts.
      *
+     * Marks the cluster "healthy" on success; the counterpart ("error") is
+     * recorded by the calling command when this method throws.
+     *
      * @return array{created: int, updated: int, total: int}
      */
     public function sync(InfrastructureCluster $cluster): array
@@ -63,6 +66,11 @@ class HostSyncService
                 ++$created;
             }
         }
+
+        // Der Cluster ist erreichbar und der Sync erfolgreich gelaufen —
+        // den Gesundheitszustand explizit festhalten (das Gegenstück
+        // "error" setzt der aufrufende Command im Fehlerfall).
+        $cluster->update(['status' => 'healthy', 'last_checked_at' => now()]);
 
         return ['created' => $created, 'updated' => $updated, 'total' => count($nodes)];
     }

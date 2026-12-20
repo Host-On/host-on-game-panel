@@ -3,6 +3,7 @@
 namespace Pterodactyl\Services\Infrastructure;
 
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Log;
 use Pterodactyl\Models\InfrastructureAuditLog;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
 
@@ -28,6 +29,8 @@ class InfrastructureAuditService
      * @param array|null $after new state (optional)
      * @param string $result "success" or "failure"
      * @param string|null $error sanitized error message on failure
+     * @param array $context optional extra structured context, only emitted to
+     *                       the error log when the audit insert itself fails
      */
     public function record(
         string $operation,
@@ -36,6 +39,7 @@ class InfrastructureAuditService
         ?array $after = null,
         string $result = 'success',
         ?string $error = null,
+        array $context = [],
     ): void {
         try {
             InfrastructureAuditLog::query()->create([
@@ -57,8 +61,16 @@ class InfrastructureAuditService
                 'error' => $error,
             ]);
         } catch (\Throwable $exception) {
-            // Auditing must never break the operation itself.
-            report($exception);
+            // Auditing must never break the operation itself, but the loss of
+            // an audit entry must stay visible: log it structurally instead of
+            // report() (which can loop through exception handlers).
+            Log::error('Infrastructure audit log entry could not be written.', [
+                'operation' => $operation,
+                'attribute_keys' => array_keys($attributes),
+                'result' => $result,
+                'context' => $context,
+                'exception' => $exception->getMessage(),
+            ]);
         }
     }
 

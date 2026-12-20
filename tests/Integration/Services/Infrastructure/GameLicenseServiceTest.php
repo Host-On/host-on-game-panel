@@ -3,14 +3,15 @@
 namespace Pterodactyl\Tests\Integration\Services\Infrastructure;
 
 use Illuminate\Support\Str;
-use Pterodactyl\Models\GameLicense;
-use Pterodactyl\Models\GameLicensePool;
-use Pterodactyl\Models\GameService;
 use Pterodactyl\Models\User;
+use Illuminate\Support\Facades\DB;
+use Pterodactyl\Models\GameLicense;
+use Pterodactyl\Models\GameService;
+use Pterodactyl\Models\GameLicensePool;
+use Pterodactyl\Tests\Integration\IntegrationTestCase;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Pterodactyl\Services\Infrastructure\GameLicenseService;
 use Pterodactyl\Exceptions\Infrastructure\InfrastructureException;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Pterodactyl\Tests\Integration\IntegrationTestCase;
 
 class GameLicenseServiceTest extends IntegrationTestCase
 {
@@ -36,7 +37,7 @@ class GameLicenseServiceTest extends IntegrationTestCase
         ]);
     }
 
-    public function test_license_keys_are_stored_encrypted(): void
+    public function testLicenseKeysAreStoredEncrypted(): void
     {
         $pool = $this->makePool();
 
@@ -48,7 +49,7 @@ class GameLicenseServiceTest extends IntegrationTestCase
         $this->assertStringNotContainsString('TEST-LICENSE-12345', $raw);
     }
 
-    public function test_license_key_is_hidden_from_serialization(): void
+    public function testLicenseKeyIsHiddenFromSerialization(): void
     {
         $pool = $this->makePool();
         $license = $this->service->addLicense($pool, 'TEST-LICENSE-12345');
@@ -58,7 +59,7 @@ class GameLicenseServiceTest extends IntegrationTestCase
         $this->assertArrayNotHasKey('license_key', $array);
     }
 
-    public function test_allocate_returns_plaintext_and_marks_allocated(): void
+    public function testAllocateReturnsPlaintextAndMarksAllocated(): void
     {
         $pool = $this->makePool();
         $this->service->addLicense($pool, 'TEST-LICENSE-12345');
@@ -71,7 +72,7 @@ class GameLicenseServiceTest extends IntegrationTestCase
         $this->assertSame(GameLicense::STATUS_ALLOCATED, $license->status);
     }
 
-    public function test_allocate_throws_when_pool_is_empty(): void
+    public function testAllocateThrowsWhenPoolIsEmpty(): void
     {
         $pool = $this->makePool();
 
@@ -79,7 +80,7 @@ class GameLicenseServiceTest extends IntegrationTestCase
         $this->service->allocate($pool);
     }
 
-    public function test_release_for_service_returns_license_to_pool(): void
+    public function testReleaseForServiceReturnsLicenseToPool(): void
     {
         $pool = $this->makePool();
         $this->service->addLicense($pool, 'TEST-LICENSE-12345');
@@ -100,7 +101,21 @@ class GameLicenseServiceTest extends IntegrationTestCase
         $this->assertNull($license->game_service_id);
     }
 
-    public function test_mask_never_returns_plaintext(): void
+    public function testAllocateIsNestedTransactionSafe(): void
+    {
+        // allocate() wraps itself in DB::transaction(); nested invocation
+        // (savepoints) must keep working and participate in outer rollbacks.
+        $pool = $this->makePool();
+        $this->service->addLicense($pool, 'TEST-LICENSE-12345');
+
+        $key = DB::transaction(function () use ($pool) {
+            return $this->service->allocate($pool);
+        });
+
+        $this->assertSame('TEST-LICENSE-12345', $key);
+    }
+
+    public function testMaskNeverReturnsPlaintext(): void
     {
         $pool = $this->makePool();
         $license = $this->service->addLicense($pool, 'SUPER-SECRET-LICENSE-KEY');
@@ -111,7 +126,7 @@ class GameLicenseServiceTest extends IntegrationTestCase
         $this->assertStringContainsString('*', $masked);
     }
 
-    public function test_bulk_add_licenses(): void
+    public function testBulkAddLicenses(): void
     {
         $pool = $this->makePool();
 

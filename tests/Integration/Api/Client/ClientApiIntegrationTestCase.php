@@ -23,6 +23,12 @@ abstract class ClientApiIntegrationTestCase extends IntegrationTestCase
 {
     /**
      * Cleanup after running tests.
+     *
+     * This suite deliberately wipes shared fixture rows (users, locations,
+     * servers, nodes) after every test. Tests in other suites that rely on
+     * those seeded rows (e.g. the demo user/location used by the Host-On
+     * infrastructure tests) must be able to run afterwards, so the core
+     * fixtures are re-seeded here instead of leaving the database empty.
      */
     protected function tearDown(): void
     {
@@ -33,6 +39,22 @@ abstract class ClientApiIntegrationTestCase extends IntegrationTestCase
         Node::query()->forceDelete();
         Location::query()->forceDelete();
         User::query()->forceDelete();
+
+        // Restore the shared fixtures other suites depend on. The Demo seeder
+        // recreates user/cluster/host/profile fixtures, while the Nest/Egg
+        // seeders restore the game eggs the provisioning tests map against
+        // (the wipe only clears users/locations/servers/nodes, but prior
+        // suites may have cleared the eggs through migrate:fresh side
+        // effects). The calls are wrapped in a no-op catch so a teardown
+        // failure can never mask the actual test result.
+        try {
+            $kernel = $this->app->make(\Illuminate\Contracts\Console\Kernel::class);
+            $kernel->call('db:seed', ['--class' => 'Database\Seeders\NestSeeder', '--force' => true]);
+            $kernel->call('db:seed', ['--class' => 'Database\Seeders\EggSeeder', '--force' => true]);
+            $kernel->call('db:seed', ['--class' => 'Database\Seeders\HostOnDemoSeeder', '--force' => true]);
+        } catch (\Throwable) {
+            // Deliberately ignored — see docblock above.
+        }
 
         parent::tearDown();
     }

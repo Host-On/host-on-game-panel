@@ -15,6 +15,7 @@ use Pterodactyl\Models\ProvisioningJob;
 use Pterodactyl\Models\ResourceProfile;
 use Pterodactyl\Models\GameCatalogEntry;
 use Pterodactyl\Models\InfrastructureHost;
+use Pterodactyl\Exceptions\DisplayException;
 use Pterodactyl\Http\Controllers\Controller;
 use Pterodactyl\Jobs\ProcessProvisioningJob;
 use Pterodactyl\Models\InfrastructureIpPool;
@@ -51,8 +52,24 @@ class HostOnController extends Controller
         $hostCount = InfrastructureHost::query()->count();
         $vmCount = \Pterodactyl\Models\ComputeInstance::query()->count();
         $healthyVm = \Pterodactyl\Models\ComputeInstance::query()->where('status', 'running')->count();
-        $provisioning = ProvisioningJob::query()->whereIn('status', ['pending', 'running'])->count();
+
+        // Provisioning-Jobs umfassen alle aktiven Zustände inklusive der auf
+        // den Bootstrap-Callback wartenden Jobs.
+        $provisioning = ProvisioningJob::query()->whereIn('status', [
+            ProvisioningJob::STATUS_PENDING,
+            ProvisioningJob::STATUS_RUNNING,
+            ProvisioningJob::STATUS_WAITING_FOR_BOOTSTRAP,
+        ])->count();
+
+        $awaitingBootstrap = ProvisioningJob::query()
+            ->where('status', ProvisioningJob::STATUS_WAITING_FOR_BOOTSTRAP)
+            ->count();
+
         $failed = ProvisioningJob::query()->where('status', 'failed')->count();
+
+        // Cluster-Gesundheitszustand für die kompakte Übersichtszeile oben.
+        $healthyClusters = InfrastructureCluster::query()->where('status', 'healthy')->count();
+        $errorClusters = InfrastructureCluster::query()->where('status', 'error')->count();
 
         $hosts = InfrastructureHost::query()->with('cluster')->get();
 
@@ -62,7 +79,10 @@ class HostOnController extends Controller
             'vmCount' => $vmCount,
             'healthyVm' => $healthyVm,
             'provisioning' => $provisioning,
+            'awaitingBootstrap' => $awaitingBootstrap,
             'failed' => $failed,
+            'healthyClusters' => $healthyClusters,
+            'errorClusters' => $errorClusters,
             'hosts' => $hosts,
         ]);
     }
@@ -149,6 +169,14 @@ class HostOnController extends Controller
 
     public function deleteCluster(InfrastructureCluster $cluster): RedirectResponse
     {
+        try {
+            $this->assertClusterDeletable($cluster);
+        } catch (DisplayException $exception) {
+            $this->alert->danger($exception->getMessage())->flash();
+
+            return redirect()->route('admin.hoston.clusters');
+        }
+
         $cluster->delete();
         $this->alert->success('Proxmox cluster deleted.')->flash();
 
@@ -266,6 +294,14 @@ class HostOnController extends Controller
 
     public function deleteTemplate(InfrastructureTemplate $template): RedirectResponse
     {
+        try {
+            $this->assertTemplateDeletable($template);
+        } catch (DisplayException $exception) {
+            $this->alert->danger($exception->getMessage())->flash();
+
+            return redirect()->route('admin.hoston.templates');
+        }
+
         $template->delete();
         $this->alert->success('VM template deleted.')->flash();
 
@@ -320,6 +356,14 @@ class HostOnController extends Controller
 
     public function deleteIpPool(InfrastructureIpPool $pool): RedirectResponse
     {
+        try {
+            $this->assertIpPoolDeletable($pool);
+        } catch (DisplayException $exception) {
+            $this->alert->danger($exception->getMessage())->flash();
+
+            return redirect()->route('admin.hoston.ip-pools');
+        }
+
         $pool->delete();
         $this->alert->success('IP pool deleted.')->flash();
 
@@ -524,6 +568,14 @@ class HostOnController extends Controller
 
     public function deleteCatalog(GameCatalogEntry $catalog): RedirectResponse
     {
+        try {
+            $this->assertCatalogDeletable($catalog);
+        } catch (DisplayException $exception) {
+            $this->alert->danger($exception->getMessage())->flash();
+
+            return redirect()->route('admin.hoston.catalog');
+        }
+
         $catalog->delete();
         $this->alert->success('Game removed from catalog.')->flash();
 
@@ -544,7 +596,7 @@ class HostOnController extends Controller
             'game_memory_gb' => 'required|integer|min:1',
             'game_disk_gb' => 'required|integer|min:1',
             'backups' => 'nullable|integer|min:0',
-            'infrastructure_type' => 'required|in:dedicated_vm,static,shared',
+            'infrastructure_type' => 'required|in:dedicated_vm,cloud,shared',
             'template_id' => 'nullable|exists:infrastructure_templates,id',
             'location_id' => 'nullable|exists:locations,id',
         ]);
@@ -583,6 +635,14 @@ class HostOnController extends Controller
 
     public function deleteProfile(ResourceProfile $profile): RedirectResponse
     {
+        try {
+            $this->assertProfileDeletable($profile);
+        } catch (DisplayException $exception) {
+            $this->alert->danger($exception->getMessage())->flash();
+
+            return redirect()->route('admin.hoston.catalog');
+        }
+
         $profile->delete();
         $this->alert->success('Resource profile deleted.')->flash();
 
@@ -647,6 +707,116 @@ class HostOnController extends Controller
     | Helpers
     |--------------------------------------------------------------------------
     */
+
+    /**
+     * Ensure the cluster can be deleted: no (still existing) compute instances
+     * and no active provisioning jobs may reference it or its hosts.
+     *
+     * Extracted as a public method so the reference rules can be tested at
+     * the service level without admin HTTP authentication.
+     *
+     * @throws DisplayException
+     */
+    public function assertClusterDeletable(InfrastructureCluster $cluster): void
+    {
+        $hostIds = $cluster->hosts()->pluck('id');
+
+        $activeJobStatuses = [
+            ProvisioningJob::STATUS_PENDING,
+            ProvisioningJob::STATUS_RUNNING,
+            ProvisioningJob::STATUS_WAITING_FOR_BOOTSTRAP,
+        ];
+
+        $instances = \Pterodactyl\Models\ComputeInstance::query()
+            ->where('status', '!=', \Pterodactyl\Models\ComputeInstance::STATUS_TERMINATED)
+            ->where(function ($query) use ($cluster, $hostIds) {
+                $query->where('cluster_id', $cluster->id)->orWhereIn('host_id', $hostIds);
+            })
+            ->count();
+
+        $jobs = ProvisioningJob::query()
+            ->whereIn('status', $activeJobStatuses)
+            ->where(function ($query) use ($cluster, $hostIds) {
+                $query->where('cluster_id', $cluster->id)->orWhereIn('host_id', $hostIds);
+            })
+            ->count();
+
+        if ($instances > 0 || $jobs > 0) {
+            throw new DisplayException('Cluster has running VMs or provisioning jobs — terminate them first.');
+        }
+    }
+
+    /**
+     * Ensure the IP pool can be deleted: no allocated addresses may remain.
+     *
+     * @throws DisplayException
+     */
+    public function assertIpPoolDeletable(InfrastructureIpPool $pool): void
+    {
+        $allocated = InfrastructureIpAllocation::query()
+            ->where('ip_pool_id', $pool->id)
+            ->where('status', InfrastructureIpAllocation::STATUS_ALLOCATED)
+            ->count();
+
+        if ($allocated > 0) {
+            throw new DisplayException(sprintf('IP pool still has %d allocated address(es) — release them first.', $allocated));
+        }
+    }
+
+    /**
+     * Ensure the VM template can be deleted: no resource profile may use it.
+     *
+     * @throws DisplayException
+     */
+    public function assertTemplateDeletable(InfrastructureTemplate $template): void
+    {
+        $profiles = ResourceProfile::query()
+            ->where('template_id', $template->id)
+            ->count();
+
+        if ($profiles > 0) {
+            throw new DisplayException(sprintf('Template is referenced by %d resource profile(s) — reassign them first.', $profiles));
+        }
+    }
+
+    /**
+     * Ensure the resource profile can be deleted: no non-terminated game
+     * service may still use it.
+     *
+     * @throws DisplayException
+     */
+    public function assertProfileDeletable(ResourceProfile $profile): void
+    {
+        $services = \Pterodactyl\Models\GameService::query()
+            ->where('resource_profile_id', $profile->id)
+            ->where('status', '!=', \Pterodactyl\Models\GameService::STATUS_TERMINATED)
+            ->count();
+
+        if ($services > 0) {
+            throw new DisplayException(sprintf('Profile is used by %d game service(s) — terminate them first.', $services));
+        }
+    }
+
+    /**
+     * Ensure the catalog entry can be deleted: no game services or license
+     * pools may reference it.
+     *
+     * @throws DisplayException
+     */
+    public function assertCatalogDeletable(GameCatalogEntry $catalog): void
+    {
+        $services = \Pterodactyl\Models\GameService::query()
+            ->where('game_catalog_id', $catalog->id)
+            ->count();
+
+        $pools = GameLicensePool::query()
+            ->where('game_catalog_id', $catalog->id)
+            ->count();
+
+        if ($services > 0 || $pools > 0) {
+            throw new DisplayException(sprintf('Catalog entry is referenced by %d game service(s) and %d license pool(s) — remove those references first.', $services, $pools));
+        }
+    }
 
     protected function clusterData(): array
     {

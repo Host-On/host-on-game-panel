@@ -3,12 +3,13 @@
 namespace Pterodactyl\Tests\Integration\Services\Infrastructure;
 
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use Pterodactyl\Models\ComputeInstance;
-use Pterodactyl\Models\InfrastructureIpAllocation;
 use Pterodactyl\Models\InfrastructureIpPool;
+use Pterodactyl\Models\InfrastructureIpAllocation;
 use Pterodactyl\Services\Infrastructure\IpPoolService;
-use Pterodactyl\Exceptions\Infrastructure\InfrastructureException;
 use Pterodactyl\Tests\Integration\IntegrationTestCase;
+use Pterodactyl\Exceptions\Infrastructure\InfrastructureException;
 
 class IpPoolServiceTest extends IntegrationTestCase
 {
@@ -46,7 +47,7 @@ class IpPoolServiceTest extends IntegrationTestCase
         ]);
     }
 
-    public function test_sync_generates_addresses_in_range(): void
+    public function testSyncGeneratesAddressesInRange(): void
     {
         $pool = $this->makePool();
 
@@ -60,7 +61,7 @@ class IpPoolServiceTest extends IntegrationTestCase
         );
     }
 
-    public function test_sync_is_idempotent(): void
+    public function testSyncIsIdempotent(): void
     {
         $pool = $this->makePool();
 
@@ -71,7 +72,7 @@ class IpPoolServiceTest extends IntegrationTestCase
         $this->assertSame(3, InfrastructureIpAllocation::query()->where('ip_pool_id', $pool->id)->count());
     }
 
-    public function test_allocate_assigns_first_available_address(): void
+    public function testAllocateAssignsFirstAvailableAddress(): void
     {
         $pool = $this->makePool();
         $this->service->sync($pool);
@@ -82,7 +83,7 @@ class IpPoolServiceTest extends IntegrationTestCase
         $this->assertSame(InfrastructureIpAllocation::STATUS_ALLOCATED, $allocation->status);
     }
 
-    public function test_allocate_links_address_to_instance(): void
+    public function testAllocateLinksAddressToInstance(): void
     {
         $pool = $this->makePool();
         $this->service->sync($pool);
@@ -93,7 +94,7 @@ class IpPoolServiceTest extends IntegrationTestCase
         $this->assertSame($instance->id, $allocation->compute_instance_id);
     }
 
-    public function test_allocate_throws_when_no_addresses_available(): void
+    public function testAllocateThrowsWhenNoAddressesAvailable(): void
     {
         $pool = $this->makePool(['allocation_start' => '203.0.113.10', 'allocation_end' => '203.0.113.10']);
         $this->service->sync($pool);
@@ -104,7 +105,7 @@ class IpPoolServiceTest extends IntegrationTestCase
         $this->service->allocate($pool);
     }
 
-    public function test_release_for_instance_returns_address_to_pool(): void
+    public function testReleaseForInstanceReturnsAddressToPool(): void
     {
         $pool = $this->makePool();
         $this->service->sync($pool);
@@ -120,7 +121,59 @@ class IpPoolServiceTest extends IntegrationTestCase
         $this->assertNull($allocation->compute_instance_id);
     }
 
-    public function test_netmask_and_prefix_from_cidr(): void
+    public function testAllocateIsNestedTransactionSafe(): void
+    {
+        // allocate() wraps itself in DB::transaction(); calling it inside an
+        // outer transaction must still work (savepoints) and keep the row
+        // locked semantics intact.
+        $pool = $this->makePool();
+        $this->service->sync($pool);
+
+        $allocation = DB::transaction(function () use ($pool) {
+            return $this->service->allocate($pool);
+        });
+
+        $this->assertSame(InfrastructureIpAllocation::STATUS_ALLOCATED, $allocation->fresh()->status);
+    }
+
+    public function testAllocateParticipatesInAnOuterTransactionRollback(): void
+    {
+        // Proof that allocate() really runs INSIDE the surrounding
+        // transaction: when the outer transaction aborts, the allocation is
+        // rolled back and the address returns to the pool.
+        $pool = $this->makePool();
+        $this->service->sync($pool);
+
+        try {
+            DB::transaction(function () use ($pool) {
+                $this->service->allocate($pool);
+
+                throw new \RuntimeException('outer abort');
+            });
+        } catch (\RuntimeException) {
+            // expected
+        }
+
+        $allocation = InfrastructureIpAllocation::query()->where('ip_pool_id', $pool->id)->first();
+        $this->assertSame(InfrastructureIpAllocation::STATUS_AVAILABLE, $allocation->status);
+        $this->assertNull($allocation->compute_instance_id);
+    }
+
+    public function testAllocateThrowsCleanlyInsideATransactionWhenPoolIsEmpty(): void
+    {
+        // Two parallel workers must never get the same address: allocate()
+        // relies on lockForUpdate() inside its own transaction, and an empty
+        // pool fails closed even when already wrapped by an outer transaction.
+        $pool = $this->makePool();
+
+        $this->expectException(InfrastructureException::class);
+
+        DB::transaction(function () use ($pool) {
+            $this->service->allocate($pool);
+        });
+    }
+
+    public function testNetmaskAndPrefixFromCidr(): void
     {
         $this->assertSame(24, $this->service->prefixFromCidr('203.0.113.0/24'));
         $this->assertSame('255.255.255.0', $this->service->netmaskFromCidr('203.0.113.0/24'));

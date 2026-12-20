@@ -5,6 +5,7 @@ namespace Pterodactyl\Console\Commands\HostOn;
 use Illuminate\Console\Command;
 use Pterodactyl\Models\InfrastructureCluster;
 use Pterodactyl\Services\Infrastructure\HostSyncService;
+use Pterodactyl\Services\Infrastructure\InfrastructureAuditService;
 
 /**
  * Synchronize hypervisor hosts for all (or a single) enabled Proxmox cluster.
@@ -20,7 +21,7 @@ class SyncClusterHostsCommand extends Command
 
     protected $description = 'Synchronize hypervisor hosts from all enabled Proxmox clusters.';
 
-    public function handle(HostSyncService $hostSync): int
+    public function handle(HostSyncService $hostSync, InfrastructureAuditService $audit): int
     {
         $clusters = InfrastructureCluster::query()
             ->where('enabled', true)
@@ -44,6 +45,17 @@ class SyncClusterHostsCommand extends Command
                     $result['total']
                 ));
             } catch (\Throwable $exception) {
+                // Der Sync-Service markiert Erfolge als "healthy" — hier das
+                // Gegenstück: Cluster als "error" kennzeichnen und den Fehler
+                // auditieren, damit er im Admin-Panel sichtbar wird.
+                $cluster->update(['status' => 'error', 'last_checked_at' => now()]);
+
+                $audit->failure('cluster.sync', [
+                    'cluster_id' => $cluster->id,
+                    'target_type' => 'infrastructure_cluster',
+                    'target_id' => (string) $cluster->id,
+                ], $exception->getMessage());
+
                 $this->error(sprintf('[%s] sync failed: %s', $cluster->name, $exception->getMessage()));
             }
         }

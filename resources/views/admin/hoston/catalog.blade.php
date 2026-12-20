@@ -255,8 +255,8 @@
                         <label>Infrastructure Type</label>
                         <select name="infrastructure_type" class="form-control">
                             <option value="dedicated_vm">Dedicated VM</option>
-                            <option value="shared">Shared</option>
-                            <option value="static">Static Node</option>
+                            <option value="cloud">Game Cloud</option>
+                            <option value="shared">Shared (on Cloud)</option>
                         </select>
                     </div>
                     <div class="form-group">

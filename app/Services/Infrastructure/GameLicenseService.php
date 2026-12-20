@@ -3,6 +3,7 @@
 namespace Pterodactyl\Services\Infrastructure;
 
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use Pterodactyl\Models\GameLicense;
 use Pterodactyl\Models\GameService;
 use Pterodactyl\Models\ComputeInstance;
@@ -65,31 +66,38 @@ class GameLicenseService
      * key. The caller is responsible for immediately injecting it into the
      * target environment and must not persist or log it.
      *
+     * Runs inside an explicit database transaction: lockForUpdate() only
+     * takes a real row lock within a transaction, without one two parallel
+     * workers could select-and-update the SAME license (race). Wrapping an
+     * already running transaction is safe (savepoints).
+     *
      * @throws InfrastructureException
      */
     public function allocate(GameLicensePool $pool, ?GameService $service = null, ?ComputeInstance $instance = null): string
     {
-        /** @var GameLicense|null $license */
-        $license = GameLicense::query()
-            ->where('game_license_pool_id', $pool->id)
-            ->where('status', GameLicense::STATUS_AVAILABLE)
-            ->orderBy('id')
-            ->lockForUpdate()
-            ->first();
+        return DB::transaction(function () use ($pool, $service, $instance) {
+            /** @var GameLicense|null $license */
+            $license = GameLicense::query()
+                ->where('game_license_pool_id', $pool->id)
+                ->where('status', GameLicense::STATUS_AVAILABLE)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->first();
 
-        if (!$license) {
-            throw new InfrastructureException(sprintf('No licenses are available in pool "%s". Add licenses before provisioning this game.', $pool->name));
-        }
+            if (!$license) {
+                throw new InfrastructureException(sprintf('No licenses are available in pool "%s". Add licenses before provisioning this game.', $pool->name));
+            }
 
-        $license->update([
-            'status' => GameLicense::STATUS_ALLOCATED,
-            'game_service_id' => $service?->id,
-            'compute_instance_id' => $instance?->id,
-            'allocated_at' => now(),
-            'released_at' => null,
-        ]);
+            $license->update([
+                'status' => GameLicense::STATUS_ALLOCATED,
+                'game_service_id' => $service?->id,
+                'compute_instance_id' => $instance?->id,
+                'allocated_at' => now(),
+                'released_at' => null,
+            ]);
 
-        return $this->encrypter->decrypt($license->license_key);
+            return $this->encrypter->decrypt($license->license_key);
+        });
     }
 
     /**

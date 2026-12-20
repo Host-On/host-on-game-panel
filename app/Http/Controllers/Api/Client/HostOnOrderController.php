@@ -3,8 +3,8 @@
 namespace Pterodactyl\Http\Controllers\Api\Client;
 
 use Illuminate\Http\JsonResponse;
-use Pterodactyl\Models\GameCatalogEntry;
 use Pterodactyl\Models\ResourceProfile;
+use Pterodactyl\Models\GameCatalogEntry;
 use Pterodactyl\Jobs\ProcessProvisioningJob;
 use Pterodactyl\Services\Infrastructure\Provisioning\ProvisioningService;
 
